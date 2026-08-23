@@ -1,19 +1,27 @@
-import { describe, it, after, beforeEach } from 'node:test';
+import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeUrgency,
   generatePreVisitSummary,
   generatePostVisitSummary,
-  setAnthropicClientMock,
+  setGeminiClientMock,
 } from '../src/services/llm.js';
+import { standardGeminiMock } from './helpers.js';
 
-describe('Phase 4: LLM & Urgency Tests', () => {
+describe('Phase 4: LLM & Urgency Tests (Gemini API)', () => {
+  let originalApiKey;
+
+  before(() => {
+    originalApiKey = process.env.GEMINI_API_KEY;
+  });
+
   after(() => {
-    setAnthropicClientMock(null);
+    process.env.GEMINI_API_KEY = originalApiKey;
+    setGeminiClientMock(standardGeminiMock);
   });
 
   beforeEach(() => {
-    setAnthropicClientMock(null);
+    setGeminiClientMock(standardGeminiMock);
   });
 
   it('correctly normalizes valid, lowercase, and whitespace urgency values', () => {
@@ -38,24 +46,34 @@ describe('Phase 4: LLM & Urgency Tests', () => {
     assert.equal(normalizeUrgency(undefined), 'MEDIUM');
   });
 
-  it('handles valid structured JSON response from Claude mock', async () => {
-    setAnthropicClientMock({
-      messages: {
-        create: async () => ({
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                urgency: 'HIGH',
-                chiefComplaint: 'Acute chest pain radiating to left arm',
-                suggestedQuestions: [
-                  'When did the pain start?',
-                  'Are you experiencing shortness of breath?',
-                  'Do you have a history of heart disease?',
-                ],
-              }),
-            },
-          ],
+  it('handles missing GEMINI_API_KEY: returns deterministic fallback and _aiFailed=true without making real API calls', async () => {
+    setGeminiClientMock(null);
+    delete process.env.GEMINI_API_KEY;
+    try {
+      const result = await generatePreVisitSummary('Persistent fever and body ache');
+      assert.equal(result.urgency, 'MEDIUM');
+      assert.equal(result._aiFailed, true);
+      assert.ok(result.chiefComplaint.includes('Persistent fever'));
+      assert.equal(result.suggestedQuestions.length, 3);
+    } finally {
+      process.env.GEMINI_API_KEY = originalApiKey;
+      setGeminiClientMock(standardGeminiMock);
+    }
+  });
+
+  it('handles valid structured JSON response from Gemini mock and _aiFailed=false', async () => {
+    setGeminiClientMock({
+      models: {
+        generateContent: async () => ({
+          text: JSON.stringify({
+            urgency: 'HIGH',
+            chiefComplaint: 'Acute chest pain radiating to left arm',
+            suggestedQuestions: [
+              'When did the pain start?',
+              'Are you experiencing shortness of breath?',
+              'Do you have a history of heart disease?',
+            ],
+          }),
         }),
       },
     });
@@ -67,16 +85,11 @@ describe('Phase 4: LLM & Urgency Tests', () => {
     assert.equal(result._aiFailed, false);
   });
 
-  it('handles markdown code fences in Claude response', async () => {
-    setAnthropicClientMock({
-      messages: {
-        create: async () => ({
-          content: [
-            {
-              type: 'text',
-              text: '```json\n{"urgency": "low", "chiefComplaint": "Mild headache", "suggestedQuestions": ["Q1", "Q2", "Q3"]}\n```',
-            },
-          ],
+  it('handles markdown code fences in Gemini response', async () => {
+    setGeminiClientMock({
+      models: {
+        generateContent: async () => ({
+          text: '```json\n{"urgency": "low", "chiefComplaint": "Mild headache", "suggestedQuestions": ["Q1", "Q2", "Q3"]}\n```',
         }),
       },
     });
@@ -87,12 +100,12 @@ describe('Phase 4: LLM & Urgency Tests', () => {
     assert.equal(result._aiFailed, false);
   });
 
-  it('gracefully falls back on malformed JSON, API failure, or timeout without throwing', async () => {
+  it('gracefully falls back on malformed JSON, API failure, or rate limit without throwing', async () => {
     // 1. Malformed JSON
-    setAnthropicClientMock({
-      messages: {
-        create: async () => ({
-          content: [{ type: 'text', text: 'This is not valid JSON at all.' }],
+    setGeminiClientMock({
+      models: {
+        generateContent: async () => ({
+          text: 'This is not valid JSON at all.',
         }),
       },
     });
@@ -102,11 +115,11 @@ describe('Phase 4: LLM & Urgency Tests', () => {
     assert.ok(malformedResult.chiefComplaint);
     assert.ok(malformedResult.suggestedQuestions.length >= 1);
 
-    // 2. Anthropic API Error (e.g. 500, Rate Limit, Auth Failure)
-    setAnthropicClientMock({
-      messages: {
-        create: async () => {
-          throw new Error('Anthropic API 429 Rate Limit Exceeded');
+    // 2. Gemini API Error (e.g. 500, Rate Limit, Auth Failure)
+    setGeminiClientMock({
+      models: {
+        generateContent: async () => {
+          throw new Error('Gemini API 429 Resource Exhausted');
         },
       },
     });
@@ -119,5 +132,30 @@ describe('Phase 4: LLM & Urgency Tests', () => {
     assert.equal(postVisitResult._aiFailed, true);
     assert.ok(postVisitResult.summary);
     assert.ok(postVisitResult.medicationSchedule.length === 1);
+  });
+
+  it('successfully generates structured post-visit summary with Gemini mock', async () => {
+    setGeminiClientMock({
+      models: {
+        generateContent: async () => ({
+          text: JSON.stringify({
+            summary: 'You were evaluated for acute bronchitis. Rest and hydration recommended along with your antibiotic course.',
+            medicationSchedule: [
+              { drug: 'Amoxicillin', instructions: '500mg twice daily with meals for 5 days' },
+            ],
+            followUpSteps: ['Return if fever exceeds 101F or breathing becomes difficult.'],
+          }),
+        }),
+      },
+    });
+
+    const result = await generatePostVisitSummary('Acute bronchitis confirmed', [
+      { drug: 'Amoxicillin', dose: '500mg', frequency: 'twice daily', days: 5 },
+    ]);
+    assert.equal(result._aiFailed, false);
+    assert.ok(result.summary.includes('bronchitis'));
+    assert.equal(result.medicationSchedule.length, 1);
+    assert.equal(result.medicationSchedule[0].drug, 'Amoxicillin');
+    assert.equal(result.followUpSteps.length, 1);
   });
 });

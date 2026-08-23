@@ -56,6 +56,16 @@ export default function PatientDashboard() {
     checkCalendarStatus();
   }, []);
 
+  useEffect(() => {
+    if (window.location.hash) {
+      const targetId = window.location.hash.replace("#", "");
+      const targetEl = document.getElementById(targetId);
+      if (targetEl) {
+        setTimeout(() => targetEl.scrollIntoView({ behavior: "smooth" }), 150);
+      }
+    }
+  }, [loading]);
+
   async function connectCalendar() {
     try {
       const data = await api("/calendar/oauth/url");
@@ -153,7 +163,7 @@ export default function PatientDashboard() {
     .sort((a, b) => new Date(b.slotStart).getTime() - new Date(a.slotStart).getTime());
 
   return (
-    <div className="min-h-screen bg-background text-on-surface antialiased flex flex-col font-sans">
+    <div className="min-h-screen bg-transparent text-slate-800 antialiased flex flex-col font-sans">
       {/* Vitalis Patient Navigation Header */}
       <Header
         user={user}
@@ -166,19 +176,19 @@ export default function PatientDashboard() {
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-10 pt-6 sm:pt-8 pb-24 md:pb-12">
         {/* Welcome / Hero Banner */}
         <header className="mb-8">
-          <h1 className="font-manrope font-bold text-2xl sm:text-3xl lg:text-4xl text-on-surface tracking-tight">
+          <h1 className="font-manrope font-extrabold text-2xl sm:text-3xl lg:text-4xl text-slate-900 tracking-tight">
             Welcome back, {patientName}.
           </h1>
-          <p className="font-sans text-sm sm:text-base text-on-surface-variant mt-1.5">
+          <p className="font-sans text-sm sm:text-base text-slate-600 mt-1.5 font-medium">
             Here is your health overview for today.
           </p>
         </header>
 
         {/* Global Error Banner if any */}
         {error && (
-          <div className="mb-6 p-4 bg-error-container text-error rounded-2xl border border-error/30 text-sm flex items-center justify-between">
+          <div className="mb-6 p-4 bg-red-500/15 text-red-900 rounded-2xl border border-red-500/25 text-sm flex items-center justify-between shadow-xs font-medium">
             <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-[20px]">error</span>
+              <span className="material-symbols-outlined text-[20px] text-red-600">error</span>
               <span>{error}</span>
             </div>
             <button

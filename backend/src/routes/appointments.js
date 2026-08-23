@@ -6,6 +6,9 @@ import { generatePreVisitSummary, generatePostVisitSummary, normalizeUrgency } f
 import { sendEmail } from "../services/email.js";
 import { createCalendarEvent, updateCalendarEvent, deleteCalendarEvent } from "../services/calendar.js";
 import { isValidDoctorSlotTime } from "./doctors.js";
+import { formatDoctorDisplayName } from "../utils/formatters.js";
+import { createNotificationOnce, NotificationType } from "../services/notifications.js";
+import { recordAuditEvent, recordSecurityEvent, AuditCategory, AuditAction } from "../services/audit.js";
 
 const router = Router();
 const HOLD_TTL_MS = (Number(process.env.SLOT_HOLD_TTL_SECONDS) || 300) * 1000;
@@ -92,6 +95,15 @@ router.post("/hold", requireAuth, requireRole("PATIENT"), async (req, res) => {
       });
     });
 
+    await recordAuditEvent({
+      req,
+      action: AuditAction.APPOINTMENT_HELD,
+      category: AuditCategory.APPOINTMENT,
+      resourceType: "APPOINTMENT",
+      resourceId: held.id,
+      metadata: { doctorId, slotStart: start.toISOString(), holdExpiresAt: held.holdExpiresAt },
+    });
+
     res.status(201).json({ appointmentId: held.id, holdExpiresAt: held.holdExpiresAt });
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
@@ -156,10 +168,11 @@ router.post("/:id/confirm", requireAuth, requireRole("PATIENT"), async (req, res
   // Fire-and-forget-ish side effects (awaited, but individually try/caught
   // inside each service so one failing doesn't block the others).
   const when = appt.slotStart.toLocaleString();
+  const doctorDisplayName = formatDoctorDisplayName(appt.doctor.user.name);
   await sendEmail({
     to: appt.patient.email,
     subject: "Appointment Confirmed",
-    text: `Your appointment with Dr. ${appt.doctor.user.name} is confirmed for ${when}.`,
+    text: `Your appointment with ${doctorDisplayName} is confirmed for ${when}.`,
     type: "BOOKING_CONFIRMATION",
     appointmentId: id,
   });
@@ -172,7 +185,7 @@ router.post("/:id/confirm", requireAuth, requireRole("PATIENT"), async (req, res
   });
 
   const patientEventId = await createCalendarEvent(appt.patientId, {
-    summary: `Appointment with Dr. ${appt.doctor.user.name}`,
+    summary: `Appointment with ${doctorDisplayName}`,
     description: `Clinic visit. Chief complaint: ${aiSummary.chiefComplaint || "N/A"}`,
     start: appt.slotStart,
     end: appt.slotEnd,
@@ -189,30 +202,229 @@ router.post("/:id/confirm", requireAuth, requireRole("PATIENT"), async (req, res
     data: { patientCalendarEventId: patientEventId, doctorCalendarEventId: doctorEventId },
   });
 
+  // In-app Notifications
+  try {
+    await createNotificationOnce({
+      recipientId: appt.patientId,
+      type: NotificationType.APPOINTMENT_BOOKED,
+      title: "Appointment Confirmed",
+      message: `Your consultation with ${doctorDisplayName} on ${when} is confirmed.`,
+      relatedEntityId: id,
+      relatedEntityType: "APPOINTMENT",
+      actionUrl: "/patient/appointments",
+      idempotencyKey: `booking_confirm:${id}:${appt.patientId}`,
+    });
+  } catch (notifErr) {
+    console.error("[appointments] Patient booking notification failed (non-blocking):", notifErr.message);
+  }
+
+  try {
+    await createNotificationOnce({
+      recipientId: appt.doctor.userId,
+      type: NotificationType.APPOINTMENT_BOOKED,
+      title: "New Appointment Booked",
+      message: `Patient ${appt.patient.name} booked an appointment on ${when}. Urgency: ${aiSummary.urgency}.`,
+      relatedEntityId: id,
+      relatedEntityType: "APPOINTMENT",
+      actionUrl: `/doctor/appointments/${id}`,
+      idempotencyKey: `booking_confirm:${id}:${appt.doctor.userId}`,
+    });
+  } catch (notifErr) {
+    console.error("[appointments] Doctor booking notification failed (non-blocking):", notifErr.message);
+  }
+
+  await recordAuditEvent({
+    req,
+    action: AuditAction.APPOINTMENT_BOOKED,
+    category: AuditCategory.APPOINTMENT,
+    resourceType: "APPOINTMENT",
+    resourceId: id,
+    targetUserId: appt.doctor.userId,
+    metadata: {
+      patientId: appt.patientId,
+      doctorId: appt.doctorId,
+      doctorUserId: appt.doctor.userId,
+      slotStart: appt.slotStart.toISOString(),
+      urgency: aiSummary.urgency,
+    },
+  });
+
   res.json({ ...updated, preVisitSummary: aiSummary });
 });
 
-// Doctor's upcoming appointments with pre-visit AI summary
+// Doctor's appointments with pre-visit AI summary, parsed prescription, and post-visit summary
 router.get("/doctor/mine", requireAuth, requireRole("DOCTOR"), async (req, res) => {
   const doctorProfile = await prisma.doctorProfile.findUnique({ where: { userId: req.user.id } });
   if (!doctorProfile) return res.status(404).json({ error: "Doctor profile not found" });
 
+  const { status } = req.query;
+  const statusFilter = status
+    ? { in: status.split(",").map((s) => s.trim()) }
+    : { in: ["BOOKED", "COMPLETED", "CANCELLED", "CANCELLED_BY_LEAVE"] };
+
   const appts = await prisma.appointment.findMany({
-    where: { doctorId: doctorProfile.id, status: { in: ["BOOKED", "COMPLETED"] } },
-    include: { patient: { select: { name: true, email: true } } },
+    where: { doctorId: doctorProfile.id, status: statusFilter },
+    include: { patient: { select: { id: true, name: true, email: true } } },
     orderBy: { slotStart: "asc" },
   });
-  res.json(appts.map((a) => ({ ...a, preVisitSummary: safeParse(a.preVisitSummary) })));
+  res.json(appts.map((a) => ({
+    ...a,
+    preVisitSummary: safeParse(a.preVisitSummary),
+    prescription: safeParse(a.prescription) || [],
+    postVisitSummary: safeParse(a.postVisitSummary),
+  })));
 });
 
 // Patient's own appointments
 router.get("/patient/mine", requireAuth, requireRole("PATIENT"), async (req, res) => {
   const appts = await prisma.appointment.findMany({
     where: { patientId: req.user.id, status: { in: ["BOOKED", "COMPLETED"] } },
-    include: { doctor: { include: { user: { select: { name: true } } } } },
+    include: { doctor: { include: { user: { select: { id: true, name: true, email: true } } } } },
     orderBy: { slotStart: "asc" },
   });
-  res.json(appts.map((a) => ({ ...a, postVisitSummary: safeParse(a.postVisitSummary) })));
+  res.json(appts.map((a) => ({
+    ...a,
+    preVisitSummary: safeParse(a.preVisitSummary),
+    prescription: safeParse(a.prescription) || [],
+    postVisitSummary: safeParse(a.postVisitSummary),
+  })));
+});
+
+/**
+ * GET /api/appointments/:id
+ * Retrieve full details for a single appointment.
+ * Authorized for:
+ *   - Attending doctor (or ADMIN)
+ *   - Booked patient (or ADMIN)
+ */
+router.get("/:id", requireAuth, async (req, res) => {
+  const { id } = req.params;
+  const appt = await prisma.appointment.findUnique({
+    where: { id },
+    include: {
+      doctor: {
+        include: {
+          user: { select: { id: true, name: true, email: true } },
+        },
+      },
+      patient: {
+        select: { id: true, name: true, email: true },
+      },
+    },
+  });
+
+  if (!appt) {
+    return res.status(404).json({ error: "Appointment not found" });
+  }
+
+  // Authorization check
+  let isAuthorized = false;
+  if (req.user.role === "ADMIN") {
+    isAuthorized = true;
+  } else if (req.user.role === "PATIENT" && appt.patientId === req.user.id) {
+    isAuthorized = true;
+  } else if (req.user.role === "DOCTOR") {
+    const doctorProfile = await prisma.doctorProfile.findUnique({
+      where: { userId: req.user.id },
+    });
+    if (doctorProfile && appt.doctorId === doctorProfile.id) {
+      isAuthorized = true;
+    }
+  }
+
+  if (!isAuthorized) {
+    return res.status(403).json({ error: "Not authorized to access this appointment" });
+  }
+
+  res.json({
+    ...appt,
+    preVisitSummary: safeParse(appt.preVisitSummary),
+    prescription: safeParse(appt.prescription) || [],
+    postVisitSummary: safeParse(appt.postVisitSummary),
+  });
+});
+
+/**
+ * PATCH /api/appointments/:id/draft
+ * Doctor saves consultation draft (notes and/or prescription) without completing.
+ * Keeps status as BOOKED, does NOT trigger AI post-visit summary or send emails.
+ */
+router.patch("/:id/draft", requireAuth, requireRole("DOCTOR"), async (req, res) => {
+  const { id } = req.params;
+  const { clinicalNotes, prescription } = req.body;
+
+  const appt = await prisma.appointment.findUnique({
+    where: { id },
+    include: { doctor: true, patient: true },
+  });
+  if (!appt) return res.status(404).json({ error: "Appointment not found" });
+
+  const doctorProfile = await prisma.doctorProfile.findUnique({ where: { userId: req.user.id } });
+  if (!doctorProfile || appt.doctorId !== doctorProfile.id) {
+    return res.status(403).json({ error: "Not authorized to edit this appointment" });
+  }
+
+  if (appt.status === "COMPLETED") {
+    return res.status(400).json({ error: "Cannot edit draft for a completed appointment" });
+  }
+  if (appt.status === "CANCELLED" || appt.status === "CANCELLED_BY_LEAVE") {
+    return res.status(400).json({ error: "Cannot edit draft for a cancelled appointment" });
+  }
+  if (appt.status !== "BOOKED") {
+    return res.status(400).json({ error: `Cannot edit draft for appointment in ${appt.status} status` });
+  }
+
+  // Validate and clean prescription entries if provided
+  const cleanedPrescription = [];
+  if (Array.isArray(prescription)) {
+    for (let i = 0; i < prescription.length; i++) {
+      const p = prescription[i];
+      if (!p || typeof p !== "object") continue;
+      const drug = typeof p.drug === "string" ? p.drug.trim() : "";
+      const dose = typeof p.dose === "string" ? p.dose.trim() : "";
+      const frequency = typeof p.frequency === "string" ? p.frequency.trim() : "once daily";
+      const days = Number(p.days) || 1;
+      if (drug || dose) {
+        cleanedPrescription.push({ drug, dose, frequency, days: Math.max(1, days) });
+      }
+    }
+  }
+
+  const updated = await prisma.appointment.update({
+    where: { id },
+    data: {
+      ...(clinicalNotes !== undefined && { clinicalNotes: typeof clinicalNotes === "string" ? clinicalNotes : "" }),
+      ...(prescription !== undefined && { prescription: JSON.stringify(cleanedPrescription) }),
+    },
+    include: {
+      doctor: { include: { user: { select: { id: true, name: true, email: true } } } },
+      patient: { select: { id: true, name: true, email: true } },
+    },
+  });
+
+  await recordAuditEvent({
+    req,
+    action: AuditAction.CONSULTATION_DRAFT_SAVED,
+    category: AuditCategory.CONSULTATION,
+    resourceType: "APPOINTMENT",
+    resourceId: id,
+    targetUserId: appt.patientId,
+    metadata: {
+      patientId: appt.patientId,
+      hasNotes: Boolean(clinicalNotes),
+      prescriptionCount: cleanedPrescription.length,
+    },
+  });
+
+  res.json({
+    success: true,
+    appointment: {
+      ...updated,
+      preVisitSummary: safeParse(updated.preVisitSummary),
+      prescription: safeParse(updated.prescription) || [],
+      postVisitSummary: safeParse(updated.postVisitSummary),
+    },
+  });
 });
 
 /**
@@ -231,22 +443,60 @@ router.post("/:id/complete", requireAuth, requireRole("DOCTOR"), async (req, res
   if (!appt) return res.status(404).json({ error: "Appointment not found" });
   const doctorProfile = await prisma.doctorProfile.findUnique({ where: { userId: req.user.id } });
   if (!doctorProfile || appt.doctorId !== doctorProfile.id) return res.status(403).json({ error: "Not your appointment" });
+  if (appt.status === "COMPLETED") {
+    return res.status(400).json({ error: "Appointment is already completed" });
+  }
+  if (appt.status !== "BOOKED") {
+    return res.status(400).json({ error: `Cannot complete appointment in ${appt.status} status` });
+  }
 
-  const aiSummary = await generatePostVisitSummary(clinicalNotes, prescription);
+  // Validate prescription rows
+  const cleanedPrescription = [];
+  if (Array.isArray(prescription)) {
+    for (let i = 0; i < prescription.length; i++) {
+      const p = prescription[i];
+      if (!p || typeof p !== "object") continue;
+      const drug = typeof p.drug === "string" ? p.drug.trim() : "";
+      const dose = typeof p.dose === "string" ? p.dose.trim() : "";
+      const frequency = typeof p.frequency === "string" ? p.frequency.trim() : "once daily";
+      const rawDays = p.days !== undefined && p.days !== null && p.days !== "" ? Number(p.days) : 1;
 
-  await prisma.appointment.update({
-    where: { id },
+      if (drug || dose || p.days !== undefined) {
+        if (!drug) {
+          return res.status(400).json({ error: `Prescription item #${i + 1} is missing a drug name` });
+        }
+        if (!dose) {
+          return res.status(400).json({ error: `Prescription item #${i + 1} (${drug}) is missing a dosage` });
+        }
+        if (isNaN(rawDays) || rawDays < 1) {
+          return res.status(400).json({ error: `Prescription item #${i + 1} (${drug}) duration must be at least 1 day` });
+        }
+        cleanedPrescription.push({ drug, dose, frequency, days: rawDays });
+      }
+    }
+  }
+
+  const aiSummary = await generatePostVisitSummary(clinicalNotes || "", cleanedPrescription);
+
+  const updateResult = await prisma.appointment.updateMany({
+    where: { id, status: "BOOKED" },
     data: {
       status: "COMPLETED",
-      clinicalNotes,
-      prescription: JSON.stringify(prescription || []),
+      clinicalNotes: clinicalNotes || "",
+      prescription: JSON.stringify(cleanedPrescription),
       postVisitSummary: JSON.stringify(aiSummary),
     },
   });
 
+  if (updateResult.count === 0) {
+    return res.status(400).json({ error: "Appointment is already completed or cannot be modified" });
+  }
+
+  const updatedAppt = await prisma.appointment.findUnique({ where: { id } });
+
   // Schedule medication reminders distributed reasonably across waking hours (08:00 -> 22:00)
   const reminders = [];
-  for (const med of prescription || []) {
+  for (const med of cleanedPrescription) {
     const timesPerDay = parseFrequencyToTimesPerDay(med.frequency);
     const doseHours = calculateDailyDoseHours(timesPerDay);
     const days = Number(med.days) || 1;
@@ -268,15 +518,127 @@ router.post("/:id/complete", requireAuth, requireRole("DOCTOR"), async (req, res
     await prisma.medicationReminder.createMany({ data: reminders });
   }
 
-  await sendEmail({
-    to: appt.patient.email,
-    subject: "Your Visit Summary Is Ready",
-    text: `Your visit summary: ${aiSummary.summary}`,
-    type: "BOOKING_CONFIRMATION",
-    appointmentId: id,
+  const doctorDisplayName = formatDoctorDisplayName(appt.doctor.user?.name || "Doctor");
+
+  // Format email body with post-visit care plan and prescription details
+  let emailBody = `Hello ${appt.patient.name},\n\nYour consultation with ${doctorDisplayName} has been completed.\n\n`;
+  if (aiSummary.summary) {
+    emailBody += `CLINICAL SUMMARY:\n${aiSummary.summary}\n\n`;
+  }
+  if (cleanedPrescription.length > 0) {
+    emailBody += `PRESCRIBED MEDICATIONS & DOSING SCHEDULE:\n`;
+    cleanedPrescription.forEach((med, idx) => {
+      emailBody += `${idx + 1}. ${med.drug} — ${med.dose} (${med.frequency}) for ${med.days} day(s)\n`;
+    });
+    emailBody += `\n`;
+  }
+  if (Array.isArray(aiSummary.followUpSteps) && aiSummary.followUpSteps.length > 0) {
+    emailBody += `RECOMMENDED NEXT STEPS:\n`;
+    aiSummary.followUpSteps.forEach((step) => {
+      emailBody += `• ${step}\n`;
+    });
+    emailBody += `\n`;
+  }
+  emailBody += `You can view your complete medical record and medication schedule in your Vitalis Health dashboard.\n\nThank you,\nVitalis Health Clinical Care Team`;
+
+  try {
+    await sendEmail({
+      to: appt.patient.email,
+      subject: "Vitalis Health — Consultation Summary & Care Plan",
+      text: emailBody,
+      type: "CONSULTATION_COMPLETED",
+      appointmentId: id,
+    });
+  } catch (emailErr) {
+    console.error("[appointments] Consultation completed email dispatch failed (non-blocking):", emailErr.message);
+  }
+
+  // In-app Notifications
+  try {
+    await createNotificationOnce({
+      recipientId: appt.patientId,
+      type: NotificationType.CONSULTATION_COMPLETED,
+      title: "Consultation Summary Ready",
+      message: `${doctorDisplayName} has completed your consultation. Your medical records and post-visit discharge summary are ready.`,
+      relatedEntityId: id,
+      relatedEntityType: "APPOINTMENT",
+      actionUrl: "/patient/medical-history",
+      idempotencyKey: `consultation_complete:${id}:${appt.patientId}`,
+    });
+  } catch (notifErr) {
+    console.error("[appointments] Consultation completed patient notification failed (non-blocking):", notifErr.message);
+  }
+
+  if (cleanedPrescription.length > 0) {
+    try {
+      await createNotificationOnce({
+        recipientId: appt.patientId,
+        type: NotificationType.PRESCRIPTION_ISSUED,
+        title: "Prescription Regimen Issued",
+        message: `${doctorDisplayName} prescribed ${cleanedPrescription.length} ${cleanedPrescription.length === 1 ? "medication" : "medications"}. View your active dosing schedule in My Medications.`,
+        relatedEntityId: id,
+        relatedEntityType: "APPOINTMENT",
+        actionUrl: "/patient/medications",
+        idempotencyKey: `prescription_issued:${id}:${appt.patientId}`,
+      });
+    } catch (notifErr) {
+      console.error("[appointments] Prescription issued patient notification failed (non-blocking):", notifErr.message);
+    }
+  }
+
+  try {
+    await createNotificationOnce({
+      recipientId: appt.doctor.userId,
+      type: NotificationType.CONSULTATION_COMPLETED,
+      title: "Consultation Charting Finalized",
+      message: `Clinical chart and prescription for ${appt.patient.name} have been finalized and archived.`,
+      relatedEntityId: id,
+      relatedEntityType: "APPOINTMENT",
+      actionUrl: `/doctor/appointments/${id}`,
+      idempotencyKey: `doctor_consultation_complete:${id}:${appt.doctor.userId}`,
+    });
+  } catch (notifErr) {
+    console.error("[appointments] Consultation completed doctor notification failed (non-blocking):", notifErr.message);
+  }
+
+  await recordAuditEvent({
+    req,
+    action: AuditAction.CONSULTATION_COMPLETED,
+    category: AuditCategory.CONSULTATION,
+    resourceType: "APPOINTMENT",
+    resourceId: id,
+    targetUserId: appt.patientId,
+    metadata: {
+      patientId: appt.patientId,
+      doctorId: appt.doctorId,
+      statusFrom: "BOOKED",
+      statusTo: "COMPLETED",
+      medicationCount: cleanedPrescription.length,
+      reminderCount: reminders.length,
+    },
   });
 
-  res.json({ postVisitSummary: aiSummary, reminderCount: reminders.length });
+  if (cleanedPrescription.length > 0) {
+    await recordAuditEvent({
+      req,
+      action: AuditAction.PRESCRIPTION_CREATED,
+      category: AuditCategory.PRESCRIPTION,
+      resourceType: "APPOINTMENT",
+      resourceId: id,
+      targetUserId: appt.patientId,
+      metadata: {
+        patientId: appt.patientId,
+        medicationCount: cleanedPrescription.length,
+      },
+    });
+  }
+
+  res.json({
+    ...updatedAppt,
+    prescription: cleanedPrescription,
+    postVisitSummary: aiSummary,
+    reminderCount: reminders.length,
+  });
 });
 
 // Cancel / reschedule
@@ -292,27 +654,105 @@ router.post("/:id/cancel", requireAuth, async (req, res) => {
   const doctorProfile = req.user.role === "DOCTOR" ? await prisma.doctorProfile.findUnique({ where: { userId: req.user.id } }) : null;
   const isOwnerDoctor = doctorProfile && appt.doctorId === doctorProfile.id;
   if (!isOwnerPatient && !isOwnerDoctor && req.user.role !== "ADMIN") {
+    await recordSecurityEvent({
+      req,
+      action: AuditAction.AUTHORIZATION_DENIED,
+      reason: "Unauthorized attempt to cancel appointment",
+      resourceType: "APPOINTMENT",
+      resourceId: id,
+    });
     return res.status(403).json({ error: "Not authorized to cancel this appointment" });
   }
 
-  await prisma.appointment.update({ where: { id }, data: { status: "CANCELLED" } });
+  // Only BOOKED appointments can be cancelled
+  if (appt.status !== "BOOKED") {
+    return res.status(400).json({ error: `Cannot cancel appointment in '${appt.status}' status` });
+  }
 
-  await deleteCalendarEvent(appt.patientId, appt.patientCalendarEventId);
-  await deleteCalendarEvent(appt.doctor.userId, appt.doctorCalendarEventId);
-
-  await sendEmail({
-    to: appt.patient.email,
-    subject: "Appointment Cancelled",
-    text: `Your appointment on ${appt.slotStart.toLocaleString()} has been cancelled.`,
-    type: "CANCELLATION",
-    appointmentId: id,
+  const updated = await prisma.appointment.update({
+    where: { id },
+    data: { status: "CANCELLED" },
   });
-  await sendEmail({
-    to: appt.doctor.user.email,
-    subject: "Appointment Cancelled",
-    text: `Appointment with ${appt.patient.name} on ${appt.slotStart.toLocaleString()} has been cancelled.`,
-    type: "CANCELLATION",
-    appointmentId: id,
+
+  await prisma.medicationReminder.deleteMany({
+    where: { appointmentId: id },
+  });
+
+  // Google Calendar event cleanup
+  try {
+    await deleteCalendarEvent(appt.patientId, appt.patientCalendarEventId);
+    await deleteCalendarEvent(appt.doctor.userId, appt.doctorCalendarEventId);
+  } catch (calErr) {
+    console.error("[cancel] Google Calendar deletion failed (non-blocking):", calErr.message);
+  }
+
+  // Email notifications
+  const formattedWhen = appt.slotStart.toLocaleString();
+  const doctorDisplayName = formatDoctorDisplayName(appt.doctor.user?.name || "Doctor");
+  try {
+    await sendEmail({
+      to: appt.patient.email,
+      subject: "Appointment Cancelled",
+      text: `Your appointment with ${doctorDisplayName} on ${formattedWhen} has been cancelled.`,
+      type: "CANCELLATION",
+      appointmentId: appt.id,
+    });
+    await sendEmail({
+      to: appt.doctor.user.email,
+      subject: "Appointment Cancelled",
+      text: `Appointment with ${appt.patient.name} on ${formattedWhen} has been cancelled.`,
+      type: "CANCELLATION",
+      appointmentId: appt.id,
+    });
+  } catch (emailErr) {
+    console.error("[cancel] Cancel email notification failed (non-blocking):", emailErr.message);
+  }
+
+  // In-app Notifications
+  try {
+    await createNotificationOnce({
+      recipientId: appt.patientId,
+      type: NotificationType.APPOINTMENT_CANCELLED,
+      title: "Appointment Cancelled",
+      message: `Your appointment with ${doctorDisplayName} on ${formattedWhen} has been cancelled.`,
+      relatedEntityId: id,
+      relatedEntityType: "APPOINTMENT",
+      actionUrl: "/patient/appointments",
+      idempotencyKey: `cancel:${id}:${appt.patientId}`,
+    });
+  } catch (notifErr) {
+    console.error("[appointments] Cancel patient notification failed (non-blocking):", notifErr.message);
+  }
+
+  try {
+    await createNotificationOnce({
+      recipientId: appt.doctor.userId,
+      type: NotificationType.APPOINTMENT_CANCELLED,
+      title: "Appointment Cancelled",
+      message: `Appointment with ${appt.patient.name} on ${formattedWhen} has been cancelled.`,
+      relatedEntityId: id,
+      relatedEntityType: "APPOINTMENT",
+      actionUrl: "/doctor",
+      idempotencyKey: `cancel:${id}:${appt.doctor.userId}`,
+    });
+  } catch (notifErr) {
+    console.error("[appointments] Cancel doctor notification failed (non-blocking):", notifErr.message);
+  }
+
+  await recordAuditEvent({
+    req,
+    action: AuditAction.APPOINTMENT_CANCELLED,
+    category: AuditCategory.APPOINTMENT,
+    resourceType: "APPOINTMENT",
+    resourceId: id,
+    targetUserId: req.user.role === "PATIENT" ? appt.doctor.userId : appt.patientId,
+    metadata: {
+      patientId: appt.patientId,
+      doctorId: appt.doctorId,
+      statusFrom: "BOOKED",
+      statusTo: "CANCELLED",
+      slotStart: appt.slotStart.toISOString(),
+    },
   });
 
   res.json({ status: "CANCELLED" });
@@ -338,6 +778,13 @@ router.post("/:id/reschedule", requireAuth, async (req, res) => {
   const doctorProfile = req.user.role === "DOCTOR" ? await prisma.doctorProfile.findUnique({ where: { userId: req.user.id } }) : null;
   const isOwnerDoctor = doctorProfile && appt.doctorId === doctorProfile.id;
   if (!isOwnerPatient && !isOwnerDoctor && req.user.role !== "ADMIN") {
+    await recordSecurityEvent({
+      req,
+      action: AuditAction.AUTHORIZATION_DENIED,
+      reason: "Unauthorized attempt to reschedule appointment",
+      resourceType: "APPOINTMENT",
+      resourceId: id,
+    });
     return res.status(403).json({ error: "Not authorized to reschedule this appointment" });
   }
 
@@ -452,10 +899,11 @@ router.post("/:id/reschedule", requireAuth, async (req, res) => {
 
     try {
       const when = newStart.toLocaleString();
+      const doctorDisplayName = formatDoctorDisplayName(targetDoctor.user.name);
       await sendEmail({
         to: appt.patient.email,
         subject: "Appointment Rescheduled",
-        text: `Your appointment with Dr. ${targetDoctor.user.name} has been rescheduled to ${when}.`,
+        text: `Your appointment with ${doctorDisplayName} has been rescheduled to ${when}.`,
         type: "BOOKING_CONFIRMATION",
         appointmentId: appt.id,
       });
@@ -469,6 +917,55 @@ router.post("/:id/reschedule", requireAuth, async (req, res) => {
     } catch (emailErr) {
       console.error("[reschedule] Reschedule email notification failed (non-blocking):", emailErr.message);
     }
+
+    // In-app Notifications
+    try {
+      const when = newStart.toLocaleString();
+      const doctorDisplayName = formatDoctorDisplayName(targetDoctor.user.name);
+      await createNotificationOnce({
+        recipientId: appt.patientId,
+        type: NotificationType.APPOINTMENT_RESCHEDULED,
+        title: "Appointment Rescheduled",
+        message: `Your consultation with ${doctorDisplayName} has been rescheduled to ${when}.`,
+        relatedEntityId: appt.id,
+        relatedEntityType: "APPOINTMENT",
+        actionUrl: "/patient/appointments",
+        idempotencyKey: `reschedule:${appt.id}:${newStart.toISOString()}:${appt.patientId}`,
+      });
+    } catch (notifErr) {
+      console.error("[reschedule] Reschedule patient notification failed (non-blocking):", notifErr.message);
+    }
+
+    try {
+      const when = newStart.toLocaleString();
+      await createNotificationOnce({
+        recipientId: targetDoctor.userId,
+        type: NotificationType.APPOINTMENT_RESCHEDULED,
+        title: "Appointment Rescheduled",
+        message: `Appointment with ${appt.patient.name} has been rescheduled to ${when}.`,
+        relatedEntityId: appt.id,
+        relatedEntityType: "APPOINTMENT",
+        actionUrl: `/doctor/appointments/${appt.id}`,
+        idempotencyKey: `reschedule:${appt.id}:${newStart.toISOString()}:${targetDoctor.userId}`,
+      });
+    } catch (notifErr) {
+      console.error("[reschedule] Reschedule doctor notification failed (non-blocking):", notifErr.message);
+    }
+
+    await recordAuditEvent({
+      req,
+      action: AuditAction.APPOINTMENT_RESCHEDULED,
+      category: AuditCategory.APPOINTMENT,
+      resourceType: "APPOINTMENT",
+      resourceId: appt.id,
+      targetUserId: req.user.role === "PATIENT" ? targetDoctor.userId : appt.patientId,
+      metadata: {
+        patientId: appt.patientId,
+        targetDoctorId,
+        previousSlotStart: appt.slotStart.toISOString(),
+        newSlotStart: newStart.toISOString(),
+      },
+    });
 
     return res.json(updated);
   } catch (err) {

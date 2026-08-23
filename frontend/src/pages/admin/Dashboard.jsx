@@ -1,148 +1,644 @@
-import { useEffect, useState } from "react";
-import { api } from "../../api";
-
-const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+import { useState, useEffect } from "react";
+import { useSearchParams, Link } from "react-router-dom";
+import { api, getUser } from "../../api";
+import AdminHeader from "../../components/admin/AdminHeader.jsx";
+import AdminMetricsBar from "../../components/admin/AdminMetricsBar.jsx";
+import AdminDoctorCard from "../../components/admin/AdminDoctorCard.jsx";
+import AdminCreateDoctorModal from "../../components/admin/AdminCreateDoctorModal.jsx";
+import AdminEditDoctorModal from "../../components/admin/AdminEditDoctorModal.jsx";
+import AdminLeaveSection from "../../components/admin/AdminLeaveSection.jsx";
+import AdminAppointmentCard from "../../components/admin/AdminAppointmentCard.jsx";
+import AdminViewAppointmentModal from "../../components/admin/AdminViewAppointmentModal.jsx";
+import AdminRescheduleModal from "../../components/admin/AdminRescheduleModal.jsx";
+import AdminCancelModal from "../../components/admin/AdminCancelModal.jsx";
 
 export default function AdminDashboard() {
-  const [doctors, setDoctors] = useState([]);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlTab = searchParams.get("tab") || "overview";
+
+  const user = getUser();
+  const [activeTab, setActiveTab] = useState(urlTab);
+
+  useEffect(() => {
+    if (urlTab && urlTab !== activeTab) {
+      setActiveTab(urlTab);
+    }
+  }, [urlTab]);
+
+  function handleTabChange(newTab) {
+    setActiveTab(newTab);
+    if (newTab === "overview") {
+      setSearchParams({});
+    } else {
+      setSearchParams({ tab: newTab });
+    }
+  }
+
+  // Core Data States
   const [analytics, setAnalytics] = useState(null);
+  const [doctors, setDoctors] = useState([]);
+  const [appointments, setAppointments] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [form, setForm] = useState({
-    name: "", email: "", password: "", specialization: "",
-    slotDurationMin: 30,
-    activeDays: ["mon", "tue", "wed", "thu", "fri"],
-    startTime: "09:00", endTime: "17:00",
-  });
-  const [leaveForm, setLeaveForm] = useState({ doctorId: "", date: "", reason: "" });
-  const [leaveMsg, setLeaveMsg] = useState("");
+  const [successToast, setSuccessToast] = useState("");
 
-  function load() {
-    api("/admin/doctors").then(setDoctors).catch((e) => setError(e.message));
-    api("/admin/analytics").then(setAnalytics).catch(() => {});
-  }
-  useEffect(load, []);
+  // Filters for Appointments tab
+  const [apptSearch, setApptSearch] = useState("");
+  const [apptDoctorFilter, setApptDoctorFilter] = useState("ALL");
+  const [apptStatusFilter, setApptStatusFilter] = useState("ALL");
+  const [apptDateFilter, setApptDateFilter] = useState("");
 
-  function set(field) {
-    return (e) => setForm({ ...form, [field]: e.target.value });
-  }
-  function toggleDay(day) {
-    setForm((f) => ({
-      ...f,
-      activeDays: f.activeDays.includes(day) ? f.activeDays.filter((d) => d !== day) : [...f.activeDays, day],
-    }));
-  }
+  // Filters for Doctors tab
+  const [doctorSearch, setDoctorSearch] = useState("");
 
-  async function createDoctor(e) {
-    e.preventDefault();
+  // Modals state
+  const [creatingDoctor, setCreatingDoctor] = useState(false);
+  const [editingDoctor, setEditingDoctor] = useState(null);
+  const [leaveTargetDoctorId, setLeaveTargetDoctorId] = useState("");
+  const [viewingAppt, setViewingAppt] = useState(null);
+  const [reschedulingAppt, setReschedulingAppt] = useState(null);
+  const [cancellingAppt, setCancellingAppt] = useState(null);
+
+  function loadAllData() {
+    setLoading(true);
     setError("");
-    const workingHours = {};
-    form.activeDays.forEach((d) => { workingHours[d] = [form.startTime, form.endTime]; });
-    try {
-      await api("/admin/doctors", {
-        method: "POST",
-        body: {
-          name: form.name, email: form.email, password: form.password,
-          specialization: form.specialization, slotDurationMin: Number(form.slotDurationMin),
-          workingHours,
-        },
-      });
-      setForm({ ...form, name: "", email: "", password: "", specialization: "" });
-      load();
-    } catch (err) {
-      setError(err.message);
-    }
+    Promise.allSettled([
+      api("/admin/analytics"),
+      api("/admin/doctors"),
+      api("/admin/appointments"),
+    ])
+      .then(([analyticsRes, doctorsRes, apptsRes]) => {
+        if (analyticsRes.status === "fulfilled") {
+          setAnalytics(analyticsRes.value);
+        }
+        if (doctorsRes.status === "fulfilled") {
+          setDoctors(doctorsRes.value || []);
+        }
+        if (apptsRes.status === "fulfilled") {
+          setAppointments(apptsRes.value || []);
+        }
+      })
+      .catch((err) => {
+        setError(err.message || "Failed to load clinic administration data");
+      })
+      .finally(() => setLoading(false));
   }
 
-  async function markLeave(e) {
-    e.preventDefault();
-    setLeaveMsg("");
-    try {
-      const data = await api(`/admin/doctors/${leaveForm.doctorId}/leave`, {
-        method: "POST",
-        body: { date: leaveForm.date, reason: leaveForm.reason },
-      });
-      setLeaveMsg(`Leave marked. ${data.affectedAppointments} affected patient(s) notified by email.`);
-      load();
-    } catch (err) {
-      setLeaveMsg(err.message);
-    }
+  useEffect(() => {
+    loadAllData();
+  }, []);
+
+  function handleDoctorCreated() {
+    setSuccessToast("New doctor account and practice schedule created successfully!");
+    loadAllData();
   }
+
+  function handleDoctorSaved() {
+    setSuccessToast("Doctor profile and working hours updated successfully!");
+    loadAllData();
+  }
+
+  function handleScheduleLeaveForDoctor(doctor) {
+    setLeaveTargetDoctorId(doctor.id);
+    handleTabChange("leaves");
+  }
+
+  // Filtered Doctors
+  const filteredDoctors = doctors.filter((doc) => {
+    if (!doctorSearch.trim()) return true;
+    const q = doctorSearch.toLowerCase().trim();
+    const nameMatch = (doc.user?.name || "").toLowerCase().includes(q);
+    const emailMatch = (doc.user?.email || "").toLowerCase().includes(q);
+    const specMatch = (doc.specialization || "").toLowerCase().includes(q);
+    return nameMatch || emailMatch || specMatch;
+  });
+
+  // Filtered Appointments
+  const filteredAppointments = appointments.filter((appt) => {
+    if (apptDoctorFilter !== "ALL" && appt.doctorId !== apptDoctorFilter) {
+      return false;
+    }
+    if (apptStatusFilter !== "ALL" && appt.status !== apptStatusFilter) {
+      return false;
+    }
+    if (apptDateFilter) {
+      const apptDateIso = new Date(appt.slotStart).toISOString().slice(0, 10);
+      if (apptDateIso !== apptDateFilter) return false;
+    }
+    if (apptSearch.trim()) {
+      const q = apptSearch.toLowerCase().trim();
+      const patientMatch =
+        (appt.patient?.name || "").toLowerCase().includes(q) ||
+        (appt.patient?.email || "").toLowerCase().includes(q);
+      const docMatch =
+        (appt.doctor?.user?.name || "").toLowerCase().includes(q) ||
+        (appt.doctor?.specialization || "").toLowerCase().includes(q);
+      const symptomMatch = (appt.symptomText || "").toLowerCase().includes(q);
+      return patientMatch || docMatch || symptomMatch;
+    }
+    return true;
+  });
+
+  const currentDateFormatted = new Date().toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
 
   return (
-    <div className="max-w-4xl mx-auto p-6 space-y-8">
-      <h1 className="text-2xl font-bold text-brand-700">Admin Dashboard</h1>
-      {error && <p className="text-red-600">{error}</p>}
+    <div className="min-h-screen bg-transparent text-slate-800 antialiased flex flex-col font-sans">
+      {/* Vitalis Admin Header */}
+      <AdminHeader
+        user={user}
+        activeTab={activeTab}
+        onTabChange={handleTabChange}
+      />
 
-      {analytics && (
-        <div className="grid grid-cols-3 gap-4">
-          <Stat label="Patients" value={analytics.totalPatients} />
-          <Stat label="Doctors" value={analytics.totalDoctors} />
-          <Stat label="Appointments" value={analytics.totalAppointments} />
-        </div>
+      {/* Main Container */}
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-10 pt-6 sm:pt-8 pb-20">
+        {/* Workspace Title & Quick Actions */}
+        <header className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h1 className="font-manrope font-extrabold text-2xl sm:text-3xl text-slate-900 tracking-tight">
+                {activeTab === "overview" && "Clinic Operations Overview"}
+                {activeTab === "doctors" && "Doctor & Schedule Management"}
+                {activeTab === "leaves" && "Doctor Leave & Conflict Management"}
+                {activeTab === "appointments" && "Clinic Appointments Directory"}
+              </h1>
+              <span className="hidden sm:inline-block text-[11px] font-bold tracking-wider uppercase px-2.5 py-0.5 bg-teal-500/15 text-teal-900 rounded-full border border-teal-500/25 shadow-xs">
+                Clinic HQ
+              </span>
+            </div>
+            <p className="font-sans text-xs sm:text-sm text-slate-500 mt-1 font-medium">
+              {currentDateFormatted} · Vitalis Health Integrated Medical Practice Management
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2.5 self-start sm:self-auto flex-wrap">
+            {activeTab === "doctors" && (
+              <button
+                type="button"
+                onClick={() => setCreatingDoctor(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 vitalis-btn-primary rounded-xl text-xs sm:text-sm font-bold shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+              >
+                <span className="material-symbols-outlined text-[18px]">person_add</span>
+                <span>Add Doctor</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={loadAllData}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-teal-900 vitalis-btn-secondary rounded-xl transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+              title="Refresh clinic data"
+            >
+              <span className={`material-symbols-outlined text-[16px] text-teal-700 ${loading ? "animate-spin" : ""}`}>
+                refresh
+              </span>
+              <span>Refresh Workspace</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Global Toast Notification */}
+        {successToast && (
+          <div className="mb-6 p-4 bg-emerald-500/15 text-emerald-900 rounded-2xl border border-emerald-500/25 text-xs sm:text-sm flex items-center justify-between shadow-xs animate-in fade-in slide-in-from-top-2 font-medium">
+            <div className="flex items-center gap-2.5">
+              <span className="material-symbols-outlined text-[20px] text-emerald-700">check_circle</span>
+              <span className="font-bold">{successToast}</span>
+            </div>
+            <button
+              onClick={() => setSuccessToast("")}
+              className="text-xs uppercase font-bold tracking-wider hover:underline text-emerald-800"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Global Error Banner */}
+        {error && (
+          <div className="mb-6 p-4 bg-red-500/15 text-red-900 rounded-2xl border border-red-500/25 text-xs sm:text-sm flex items-center justify-between shadow-xs font-medium">
+            <div className="flex items-center gap-2.5">
+              <span className="material-symbols-outlined text-[20px] text-red-600">error</span>
+              <span className="font-bold">{error}</span>
+            </div>
+            <button
+              onClick={() => setError("")}
+              className="text-xs uppercase font-bold tracking-wider hover:underline text-red-700"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Top KPI Metrics Bar (Visible on all tabs) */}
+        <AdminMetricsBar analytics={analytics} loading={loading} />
+
+        {/* TAB 1: OVERVIEW */}
+        {activeTab === "overview" && (
+          <div className="space-y-6 animate-in fade-in duration-200">
+            {/* Quick Actions & Navigation Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+              {/* Card 1: Add / Manage Doctors */}
+              <div className="vitalis-glass-card rounded-3xl p-5 space-y-4 flex flex-col justify-between shadow-sm">
+                <div className="space-y-2">
+                  <div className="w-11 h-11 rounded-2xl bg-teal-500/15 text-teal-900 flex items-center justify-center border border-teal-500/25 shadow-xs">
+                    <span className="material-symbols-outlined text-[24px] text-teal-700">medical_services</span>
+                  </div>
+                  <h3 className="font-manrope font-bold text-base text-slate-900">
+                    Practitioner Roster
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed font-medium">
+                    Add new medical specialists, adjust consultation durations, and configure custom weekly working hours.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => handleTabChange("doctors")}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 vitalis-btn-secondary text-teal-900 rounded-xl text-xs font-bold transition-all shadow-xs"
+                  >
+                    <span>Doctors ({doctors.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreatingDoctor(true)}
+                    className="inline-flex items-center justify-center p-2 vitalis-btn-primary text-white rounded-xl text-xs font-bold shadow-xs transition-all"
+                    title="Add Doctor"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">person_add</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Card 2: Leave & Conflict Handling */}
+              <div className="vitalis-glass-card rounded-3xl p-5 space-y-4 flex flex-col justify-between shadow-sm">
+                <div className="space-y-2">
+                  <div className="w-11 h-11 rounded-2xl bg-red-500/15 text-red-900 flex items-center justify-center border border-red-500/25 shadow-xs">
+                    <span className="material-symbols-outlined text-[24px] text-red-600">event_busy</span>
+                  </div>
+                  <h3 className="font-manrope font-bold text-base text-slate-900">
+                    Leave Management
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed font-medium">
+                    Block doctor availability with automated patient cancellation notices, rebooking links, and calendar sync.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleTabChange("leaves")}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-red-500/15 hover:bg-red-500/25 text-red-900 border border-red-500/25 rounded-xl text-xs font-bold transition-all shadow-xs"
+                >
+                  <span className="material-symbols-outlined text-[16px] text-red-600">event_busy</span>
+                  <span>Leaves & Conflicts</span>
+                </button>
+              </div>
+
+              {/* Card 3: Appointment Oversight */}
+              <div className="vitalis-glass-card rounded-3xl p-5 space-y-4 flex flex-col justify-between shadow-sm">
+                <div className="space-y-2">
+                  <div className="w-11 h-11 rounded-2xl bg-sky-500/15 text-sky-900 flex items-center justify-center border border-sky-500/25 shadow-xs">
+                    <span className="material-symbols-outlined text-[24px] text-sky-700">calendar_month</span>
+                  </div>
+                  <h3 className="font-manrope font-bold text-base text-slate-900">
+                    Appointment Oversight
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed font-medium">
+                    Monitor upcoming visits, inspect clinical charts, reschedule bookings, and manage clinic attendance.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleTabChange("appointments")}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 vitalis-btn-secondary text-sky-950 border-sky-500/20 rounded-xl text-xs font-bold transition-all shadow-xs"
+                >
+                  <span className="material-symbols-outlined text-[16px] text-sky-700">visibility</span>
+                  <span>Appointments ({appointments.length})</span>
+                </button>
+              </div>
+
+              {/* Card 4: Security & Audit Center */}
+              <div className="vitalis-glass-card rounded-3xl p-5 space-y-4 flex flex-col justify-between shadow-sm">
+                <div className="space-y-2">
+                  <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 text-emerald-900 flex items-center justify-center border border-emerald-500/25 shadow-xs">
+                    <span className="material-symbols-outlined text-[24px] text-emerald-700">shield</span>
+                  </div>
+                  <h3 className="font-manrope font-bold text-base text-slate-900">
+                    Security & Audit
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed font-medium">
+                    Inspect immutable compliance audit logs, track clinical record access, and audit authentication security events.
+                  </p>
+                </div>
+
+                <Link
+                  to="/admin/audit-logs"
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-900 border border-emerald-500/25 rounded-xl text-xs font-bold transition-all shadow-xs"
+                >
+                  <span className="material-symbols-outlined text-[16px] text-emerald-700">verified_user</span>
+                  <span>Security Console</span>
+                </Link>
+              </div>
+            </div>
+
+            {/* Doctors Availability Preview */}
+            <div className="vitalis-glass-card rounded-3xl p-5 sm:p-6 space-y-4 shadow-sm">
+              <div className="flex items-center justify-between">
+                <h3 className="font-manrope font-bold text-base text-slate-900 flex items-center gap-2">
+                  <span className="material-symbols-outlined text-[20px] text-teal-700">stethoscope</span>
+                  Active Practitioner Roster
+                </h3>
+                <button
+                  onClick={() => handleTabChange("doctors")}
+                  className="text-xs font-bold text-teal-700 hover:text-teal-900 transition-colors"
+                >
+                  View Full Directory →
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {doctors.map((doc) => (
+                  <AdminDoctorCard
+                    key={doc.id}
+                    doctor={doc}
+                    onEdit={(d) => setEditingDoctor(d)}
+                    onScheduleLeave={handleScheduleLeaveForDoctor}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: DOCTORS & SCHEDULES */}
+        {activeTab === "doctors" && (
+          <div className="space-y-6 animate-in fade-in duration-200">
+            {/* Search Bar & Stats Header */}
+            <div className="vitalis-glass-card rounded-3xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+              <div className="relative flex-1">
+                <span className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-[18px] text-slate-400">
+                  search
+                </span>
+                <input
+                  type="text"
+                  value={doctorSearch}
+                  onChange={(e) => setDoctorSearch(e.target.value)}
+                  placeholder="Search doctors by name, email, or specialization..."
+                  className="w-full vitalis-glass-input rounded-xl pl-10 pr-8 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 outline-none transition-all font-medium"
+                />
+                {doctorSearch && (
+                  <button
+                    onClick={() => setDoctorSearch("")}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">close</span>
+                  </button>
+                )}
+              </div>
+
+              <span className="text-xs font-bold text-slate-500 shrink-0">
+                Showing {filteredDoctors.length} of {doctors.length} practitioners
+              </span>
+            </div>
+
+            {/* Doctors Grid */}
+            {filteredDoctors.length > 0 ? (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {filteredDoctors.map((doc) => (
+                  <AdminDoctorCard
+                    key={doc.id}
+                    doctor={doc}
+                    onEdit={(d) => setEditingDoctor(d)}
+                    onScheduleLeave={handleScheduleLeaveForDoctor}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="vitalis-glass-card rounded-3xl p-10 text-center space-y-3 shadow-sm">
+                <div className="w-16 h-16 rounded-2xl bg-white/50 text-slate-400 mx-auto flex items-center justify-center border border-white/80 shadow-xs">
+                  <span className="material-symbols-outlined text-[32px]">search_off</span>
+                </div>
+                <h3 className="font-manrope font-bold text-base text-slate-900">
+                  No doctors matching "{doctorSearch}"
+                </h3>
+                <p className="font-sans text-xs text-slate-500 max-w-sm mx-auto font-medium">
+                  Try searching by different keywords or clear the search field.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setDoctorSearch("")}
+                  className="text-xs font-bold text-teal-700 hover:underline"
+                >
+                  Clear Doctor Search
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: LEAVE MANAGEMENT */}
+        {activeTab === "leaves" && (
+          <div className="animate-in fade-in duration-200">
+            <AdminLeaveSection
+              doctors={doctors}
+              preselectedDoctorId={leaveTargetDoctorId}
+              onLeaveMarked={loadAllData}
+              onLeaveRemoved={loadAllData}
+            />
+          </div>
+        )}
+
+        {/* TAB 4: APPOINTMENTS OVERSIGHT */}
+        {activeTab === "appointments" && (
+          <div className="space-y-6 animate-in fade-in duration-200">
+            {/* Filter & Search Bar */}
+            <div className="vitalis-glass-card rounded-3xl p-4 sm:p-5 space-y-4 shadow-sm">
+              {/* Status Pills */}
+              <div className="flex items-center gap-1.5 p-1 bg-white/40 backdrop-blur-md rounded-2xl border border-white/60 overflow-x-auto">
+                {["ALL", "BOOKED", "COMPLETED", "CANCELLED", "CANCELLED_BY_LEAVE"].map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setApptStatusFilter(st)}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${
+                      apptStatusFilter === st
+                        ? "bg-white text-teal-900 shadow-xs border border-white/90"
+                        : "text-slate-500 hover:text-slate-900"
+                    }`}
+                  >
+                    <span>
+                      {st === "ALL"
+                        ? `All Visits (${appointments.length})`
+                        : st === "BOOKED"
+                        ? "Active Queue"
+                        : st === "COMPLETED"
+                        ? "Completed"
+                        : st === "CANCELLED"
+                        ? "Cancelled"
+                        : "Cancelled (Leave)"}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              {/* Search, Doctor Dropdown & Date Picker Controls */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                {/* Search */}
+                <div className="sm:col-span-6 relative">
+                  <span className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-[18px] text-slate-400">
+                    search
+                  </span>
+                  <input
+                    type="text"
+                    value={apptSearch}
+                    onChange={(e) => setApptSearch(e.target.value)}
+                    placeholder="Search by patient, doctor, email, symptoms..."
+                    className="w-full vitalis-glass-input rounded-xl pl-10 pr-8 py-2 text-xs text-slate-900 placeholder:text-slate-400 outline-none transition-all font-medium"
+                  />
+                  {apptSearch && (
+                    <button
+                      onClick={() => setApptSearch("")}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">close</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Doctor Filter */}
+                <div className="sm:col-span-3">
+                  <select
+                    value={apptDoctorFilter}
+                    onChange={(e) => setApptDoctorFilter(e.target.value)}
+                    className="w-full vitalis-glass-input rounded-xl px-3 py-2 text-xs text-slate-900 outline-none font-semibold cursor-pointer"
+                  >
+                    <option value="ALL">All Practitioners</option>
+                    {doctors.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.user?.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Date Filter */}
+                <div className="sm:col-span-3 relative">
+                  <input
+                    type="date"
+                    value={apptDateFilter}
+                    onChange={(e) => setApptDateFilter(e.target.value)}
+                    className="w-full vitalis-glass-input rounded-xl px-3 py-2 text-xs text-slate-900 outline-none font-semibold"
+                  />
+                  {apptDateFilter && (
+                    <button
+                      onClick={() => setApptDateFilter("")}
+                      className="absolute right-8 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs"
+                      title="Clear date"
+                    >
+                      <span className="material-symbols-outlined text-[14px]">close</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Appointments Cards List */}
+            {filteredAppointments.length > 0 ? (
+              <div className="space-y-4">
+                {filteredAppointments.map((appt) => (
+                  <AdminAppointmentCard
+                    key={appt.id}
+                    appointment={appt}
+                    onViewRecord={(a) => setViewingAppt(a)}
+                    onReschedule={(a) => setReschedulingAppt(a)}
+                    onCancel={(a) => setCancellingAppt(a)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="vitalis-glass-card rounded-3xl p-10 text-center space-y-3 shadow-sm">
+                <div className="w-16 h-16 rounded-2xl bg-white/50 text-slate-400 mx-auto flex items-center justify-center border border-white/80 shadow-xs">
+                  <span className="material-symbols-outlined text-[32px]">event_busy</span>
+                </div>
+                <h3 className="font-manrope font-bold text-base text-slate-900">
+                  No appointments found matching your filter criteria
+                </h3>
+                <p className="font-sans text-xs text-slate-500 max-w-sm mx-auto font-medium">
+                  Try adjusting status filters, search terms, or date constraints.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApptSearch("");
+                    setApptDoctorFilter("ALL");
+                    setApptStatusFilter("ALL");
+                    setApptDateFilter("");
+                  }}
+                  className="text-xs font-bold text-teal-700 hover:underline mt-2 inline-block"
+                >
+                  Reset All Filters
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Modal: Create Doctor */}
+      {creatingDoctor && (
+        <AdminCreateDoctorModal
+          onCreated={handleDoctorCreated}
+          onClose={() => setCreatingDoctor(false)}
+        />
       )}
 
-      <div className="bg-white rounded-xl shadow p-6">
-        <h2 className="font-semibold mb-4">Add Doctor</h2>
-        <form onSubmit={createDoctor} className="grid grid-cols-2 gap-3">
-          <input className="border rounded px-3 py-2" placeholder="Name" value={form.name} onChange={set("name")} required />
-          <input className="border rounded px-3 py-2" placeholder="Email" value={form.email} onChange={set("email")} required />
-          <input className="border rounded px-3 py-2" placeholder="Password" type="password" value={form.password} onChange={set("password")} required />
-          <input className="border rounded px-3 py-2" placeholder="Specialization" value={form.specialization} onChange={set("specialization")} required />
-          <input className="border rounded px-3 py-2" placeholder="Slot duration (min)" type="number" value={form.slotDurationMin} onChange={set("slotDurationMin")} />
-          <div className="flex gap-2 items-center text-sm">
-            <input className="border rounded px-2 py-1 w-24" type="time" value={form.startTime} onChange={set("startTime")} />
-            <span>to</span>
-            <input className="border rounded px-2 py-1 w-24" type="time" value={form.endTime} onChange={set("endTime")} />
-          </div>
-          <div className="col-span-2 flex gap-2 flex-wrap">
-            {DAYS.map((d) => (
-              <label key={d} className="text-xs flex items-center gap-1 border rounded px-2 py-1">
-                <input type="checkbox" checked={form.activeDays.includes(d)} onChange={() => toggleDay(d)} />
-                {d}
-              </label>
-            ))}
-          </div>
-          <button className="col-span-2 bg-brand-600 text-white rounded py-2 font-medium">Create Doctor</button>
-        </form>
-      </div>
+      {/* Modal: Edit Doctor */}
+      {editingDoctor && (
+        <AdminEditDoctorModal
+          doctor={editingDoctor}
+          onSaved={handleDoctorSaved}
+          onClose={() => setEditingDoctor(null)}
+        />
+      )}
 
-      <div className="bg-white rounded-xl shadow p-6">
-        <h2 className="font-semibold mb-4">Mark Doctor on Leave</h2>
-        <p className="text-xs text-slate-500 mb-3">
-          Existing bookings on that date are auto-cancelled and affected patients are notified by email.
-        </p>
-        <form onSubmit={markLeave} className="grid grid-cols-3 gap-3">
-          <select className="border rounded px-3 py-2" value={leaveForm.doctorId} onChange={(e) => setLeaveForm({ ...leaveForm, doctorId: e.target.value })} required>
-            <option value="">Select doctor</option>
-            {doctors.map((d) => <option key={d.id} value={d.id}>Dr. {d.user.name}</option>)}
-          </select>
-          <input className="border rounded px-3 py-2" type="date" value={leaveForm.date} onChange={(e) => setLeaveForm({ ...leaveForm, date: e.target.value })} required />
-          <input className="border rounded px-3 py-2" placeholder="Reason (optional)" value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} />
-          <button className="col-span-3 bg-red-600 hover:bg-red-700 text-white rounded py-2 font-medium">Mark Leave</button>
-        </form>
-        {leaveMsg && <p className="text-sm text-slate-600 mt-3">{leaveMsg}</p>}
-      </div>
+      {/* Modal: View Appointment Record */}
+      {viewingAppt && (
+        <AdminViewAppointmentModal
+          appointment={viewingAppt}
+          onClose={() => setViewingAppt(null)}
+        />
+      )}
 
-      <div className="bg-white rounded-xl shadow p-6">
-        <h2 className="font-semibold mb-4">Doctors</h2>
-        <div className="space-y-2">
-          {doctors.map((d) => (
-            <div key={d.id} className="flex justify-between border-b py-2 text-sm">
-              <span>Dr. {d.user.name} — {d.specialization}</span>
-              <span className="text-slate-500">{d.leaves.length} leave day(s)</span>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
+      {/* Modal: Reschedule Appointment */}
+      {reschedulingAppt && (
+        <AdminRescheduleModal
+          appointment={reschedulingAppt}
+          onRescheduled={() => {
+            setSuccessToast("Appointment rescheduled successfully!");
+            loadAllData();
+          }}
+          onClose={() => setReschedulingAppt(null)}
+        />
+      )}
 
-function Stat({ label, value }) {
-  return (
-    <div className="bg-white rounded-xl shadow p-4 text-center">
-      <p className="text-2xl font-bold text-brand-700">{value}</p>
-      <p className="text-xs text-slate-500">{label}</p>
+      {/* Modal: Cancel Appointment */}
+      {cancellingAppt && (
+        <AdminCancelModal
+          appointment={cancellingAppt}
+          onCancelled={() => {
+            setSuccessToast("Appointment cancelled successfully!");
+            loadAllData();
+          }}
+          onClose={() => setCancellingAppt(null)}
+        />
+      )}
     </div>
   );
 }

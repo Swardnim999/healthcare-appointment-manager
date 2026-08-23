@@ -21,7 +21,7 @@ leave conflict handling, slot holds, and notification reliability.
 ```bash
 cd backend
 npm install
-cp .env.example .env        # fill in ANTHROPIC_API_KEY at minimum; everything else has safe dev defaults
+cp .env.example .env        # fill in GEMINI_API_KEY at minimum; everything else has safe dev defaults
 npx prisma generate
 npx prisma migrate dev --name init
 npm run seed                # creates demo admin/doctor/patient accounts
@@ -121,7 +121,7 @@ User: Convert these clinical notes into a patient-friendly summary with medicati
       and follow-up steps: <notes> / <prescription>
 ```
 
-If the Claude API call fails for any reason (missing key, network error, malformed response), both
+If the Gemini API call fails for any reason (missing key, network error, malformed response), both
 functions return a structured fallback object with `_aiFailed: true` instead of throwing — booking
 and visit-completion flows never break because of an LLM outage.
 

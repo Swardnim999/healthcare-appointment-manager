@@ -114,7 +114,7 @@ export default function BookAppointment() {
   }
 
   return (
-    <div className="min-h-screen bg-background text-on-surface antialiased flex flex-col font-sans">
+    <div className="min-h-screen bg-transparent text-slate-800 antialiased flex flex-col font-sans">
       <Header
         user={user}
         calendarConnected={calendarConnected}
@@ -125,39 +125,39 @@ export default function BookAppointment() {
       <main className="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 py-8 pb-24 md:pb-12">
         <div className="mb-6 flex items-center justify-between">
           <div>
-            <h1 className="font-manrope font-bold text-2xl sm:text-3xl text-on-surface">Book an Appointment</h1>
-            <p className="font-sans text-xs sm:text-sm text-on-surface-variant mt-1">
+            <h1 className="font-manrope font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight">Book an Appointment</h1>
+            <p className="font-sans text-xs sm:text-sm text-slate-600 mt-1 font-medium">
               Find a specialist and schedule a convenient time slot.
             </p>
           </div>
           <Link
             to="/patient"
-            className="text-xs sm:text-sm text-on-surface-variant hover:text-primary font-medium flex items-center gap-1"
+            className="text-xs sm:text-sm text-slate-600 hover:text-teal-800 font-bold flex items-center gap-1.5 px-3 py-1.5 vitalis-btn-secondary rounded-xl shadow-xs"
           >
-            <span className="material-symbols-outlined text-[16px]">arrow_back</span>
+            <span className="material-symbols-outlined text-[16px] text-teal-600">arrow_back</span>
             Back to Dashboard
           </Link>
         </div>
 
         {error && (
-          <div className="bg-error-container text-error text-xs sm:text-sm p-4 rounded-2xl border border-error/30 mb-6 flex items-start gap-2">
-            <span className="material-symbols-outlined text-[18px]">error</span>
+          <div className="bg-red-500/15 text-red-800 text-xs sm:text-sm p-4 rounded-2xl border border-red-500/25 mb-6 flex items-start gap-2 font-medium shadow-xs">
+            <span className="material-symbols-outlined text-[18px] text-red-600">error</span>
             <span>{error}</span>
           </div>
         )}
 
         {step === STEPS.SEARCH && (
-          <div className="bg-surface rounded-2xl border border-outline-variant/40 shadow-card p-6">
-            <form onSubmit={searchDoctors} className="flex gap-2 mb-6">
+          <div className="vitalis-glass-card rounded-3xl p-6 sm:p-8 shadow-sm">
+            <form onSubmit={searchDoctors} className="flex gap-2.5 mb-6">
               <input
-                className="flex-1 bg-surface-container-low border border-outline-variant/40 rounded-xl px-4 py-2.5 text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 transition-colors"
+                className="flex-1 vitalis-glass-input rounded-xl px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 transition-colors font-medium"
                 placeholder="Search by specialization (e.g. Cardiology, Neurology)"
                 value={specialization}
                 onChange={(e) => setSpecialization(e.target.value)}
               />
               <button
                 type="submit"
-                className="bg-primary hover:bg-primary-hover text-white font-sans text-sm font-medium rounded-xl px-5 transition-colors shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
+                className="vitalis-btn-primary font-sans text-sm font-bold rounded-xl px-6 shadow-sm focus:outline-none focus:ring-2 focus:ring-teal-500/40"
               >
                 Search
               </button>
@@ -167,28 +167,28 @@ export default function BookAppointment() {
               {doctors.map((d) => (
                 <div
                   key={d.id}
-                  className="border border-outline-variant/30 bg-surface-container-low/50 hover:bg-surface-container-low rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors"
+                  className="vitalis-glass-card vitalis-glass-card-hover rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all shadow-xs"
                 >
                   <div className="flex items-center gap-3.5">
-                    <div className="w-11 h-11 rounded-full bg-primary/15 text-primary flex items-center justify-center font-manrope font-bold text-sm">
+                    <div className="w-12 h-12 rounded-2xl bg-teal-500/15 text-teal-900 border border-teal-500/25 flex items-center justify-center font-manrope font-extrabold text-sm shadow-xs">
                       {getDoctorInitials(d.user?.name)}
                     </div>
                     <div>
-                      <p className="font-manrope font-bold text-sm text-on-surface">{formatDoctorName(d.user?.name)}</p>
-                      <p className="font-sans text-xs text-on-surface-variant">{d.specialization}</p>
+                      <p className="font-manrope font-bold text-sm text-slate-900">{formatDoctorName(d.user?.name)}</p>
+                      <p className="font-sans text-xs text-slate-600 font-medium">{d.specialization}</p>
                     </div>
                   </div>
                   <button
                     onClick={() => loadSlots(d)}
-                    className="inline-flex items-center justify-center gap-1.5 text-primary hover:text-primary-hover font-sans text-xs sm:text-sm font-semibold bg-primary/10 hover:bg-primary/20 px-4 py-2 rounded-lg transition-colors"
+                    className="inline-flex items-center justify-center gap-1.5 text-teal-900 font-sans text-xs sm:text-sm font-bold vitalis-btn-secondary px-4 py-2.5 rounded-xl shadow-xs"
                   >
                     <span>View available slots</span>
-                    <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
+                    <span className="material-symbols-outlined text-[16px] text-teal-700">arrow_forward</span>
                   </button>
                 </div>
               ))}
               {doctors.length === 0 && (
-                <div className="text-center py-8 text-on-surface-variant text-sm">
+                <div className="text-center py-8 text-slate-500 text-sm font-medium">
                   No doctors found matching your criteria.
                 </div>
               )}
@@ -197,31 +197,31 @@ export default function BookAppointment() {
         )}
 
         {step === STEPS.SLOTS && (
-          <div className="bg-surface rounded-2xl border border-outline-variant/40 shadow-card p-6">
-            <div className="flex items-center gap-3 mb-4 pb-4 border-b border-outline-variant/20">
-              <div className="w-10 h-10 rounded-full bg-primary/15 text-primary flex items-center justify-center font-manrope font-bold text-sm">
+          <div className="vitalis-glass-card rounded-3xl p-6 sm:p-8 shadow-sm">
+            <div className="flex items-center gap-3.5 mb-5 pb-5 border-b border-slate-200/60">
+              <div className="w-12 h-12 rounded-2xl bg-teal-500/15 text-teal-900 border border-teal-500/25 flex items-center justify-center font-manrope font-extrabold text-sm shadow-xs">
                 {getDoctorInitials(selectedDoctor.user?.name)}
               </div>
               <div>
-                <p className="font-manrope font-bold text-base text-on-surface">{formatDoctorName(selectedDoctor.user?.name)}</p>
-                <p className="font-sans text-xs text-on-surface-variant">{selectedDoctor.specialization}</p>
+                <p className="font-manrope font-bold text-base text-slate-900">{formatDoctorName(selectedDoctor.user?.name)}</p>
+                <p className="font-sans text-xs text-slate-600 font-medium">{selectedDoctor.specialization}</p>
               </div>
             </div>
 
-            <div className="mb-4">
-              <label className="block font-manrope font-semibold text-xs text-on-surface uppercase tracking-wider mb-1.5">
+            <div className="mb-5">
+              <label className="block font-manrope font-bold text-xs text-slate-800 uppercase tracking-wider mb-2">
                 Select Date
               </label>
               <input
                 type="date"
                 value={date}
                 onChange={(e) => reloadSlotsForDate(e.target.value)}
-                className="w-full sm:w-auto bg-surface-container-low border border-outline-variant/40 rounded-xl px-4 py-2.5 text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+                className="w-full sm:w-auto vitalis-glass-input rounded-xl px-4 py-2.5 text-sm text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-teal-500/30"
               />
             </div>
 
             <div>
-              <label className="block font-manrope font-semibold text-xs text-on-surface uppercase tracking-wider mb-2">
+              <label className="block font-manrope font-bold text-xs text-slate-800 uppercase tracking-wider mb-2.5">
                 Available Time Slots
               </label>
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
@@ -230,25 +230,25 @@ export default function BookAppointment() {
                     key={s}
                     disabled={loading}
                     onClick={() => holdSlot(s)}
-                    className="p-3 bg-surface-container-low hover:bg-primary hover:text-white border border-outline-variant/30 hover:border-primary rounded-xl text-xs font-semibold text-on-surface transition-all focus:outline-none focus:ring-2 focus:ring-primary/40"
+                    className="p-3 bg-white/60 hover:bg-gradient-to-r hover:from-blue-600 hover:via-sky-600 hover:to-teal-600 hover:text-white border border-white/90 hover:border-transparent rounded-xl text-xs font-bold text-slate-800 transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-teal-500/40 active:scale-[0.98]"
                   >
                     {new Date(s).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                   </button>
                 ))}
                 {slots.length === 0 && (
-                  <p className="text-on-surface-variant text-xs sm:text-sm col-span-3 sm:col-span-4 py-4 text-center bg-surface-container-low/50 rounded-xl">
+                  <p className="text-slate-500 text-xs sm:text-sm col-span-3 sm:col-span-4 py-6 text-center bg-white/40 rounded-2xl border border-white/60 font-medium">
                     No open slots on this date. Please pick another date.
                   </p>
                 )}
               </div>
             </div>
 
-            <div className="mt-6 pt-4 border-t border-outline-variant/20 flex justify-between">
+            <div className="mt-6 pt-5 border-t border-slate-200/60 flex justify-between">
               <button
                 onClick={() => setStep(STEPS.SEARCH)}
-                className="text-xs sm:text-sm text-on-surface-variant hover:text-primary font-medium flex items-center gap-1"
+                className="text-xs sm:text-sm text-slate-600 hover:text-teal-800 font-bold flex items-center gap-1.5"
               >
-                <span className="material-symbols-outlined text-[16px]">arrow_back</span>
+                <span className="material-symbols-outlined text-[16px] text-teal-600">arrow_back</span>
                 Change Doctor
               </button>
             </div>
@@ -256,19 +256,19 @@ export default function BookAppointment() {
         )}
 
         {step === STEPS.SYMPTOMS && (
-          <div className="bg-surface rounded-2xl border border-outline-variant/40 shadow-card p-6">
-            <div className="bg-amber-50 text-amber-800 text-xs sm:text-sm p-3.5 rounded-xl border border-amber-200 mb-5 flex items-center gap-2">
-              <span className="material-symbols-outlined text-[18px] text-amber-600">timer</span>
+          <div className="vitalis-glass-card rounded-3xl p-6 sm:p-8 shadow-sm">
+            <div className="bg-amber-500/15 text-amber-950 text-xs sm:text-sm p-4 rounded-2xl border border-amber-500/25 mb-5 flex items-center gap-2.5 font-medium shadow-xs">
+              <span className="material-symbols-outlined text-[20px] text-amber-700">timer</span>
               <span>Your slot is temporarily held. Please describe your symptoms to confirm.</span>
             </div>
 
             <form onSubmit={confirmBooking} className="space-y-4">
               <div>
-                <label className="block font-manrope font-semibold text-xs text-on-surface uppercase tracking-wider mb-1.5">
+                <label className="block font-manrope font-bold text-xs text-slate-800 uppercase tracking-wider mb-2">
                   Reason for Visit / Symptoms Description
                 </label>
                 <textarea
-                  className="w-full bg-surface-container-low border border-outline-variant/40 rounded-xl p-3.5 text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 h-32"
+                  className="w-full vitalis-glass-input rounded-2xl p-4 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 h-36 font-medium leading-relaxed"
                   placeholder="Describe your symptoms in detail (e.g. onset, severity, triggers)..."
                   value={symptomText}
                   onChange={(e) => setSymptomText(e.target.value)}
@@ -280,13 +280,13 @@ export default function BookAppointment() {
                 <button
                   type="button"
                   onClick={() => setStep(STEPS.SLOTS)}
-                  className="text-xs sm:text-sm text-on-surface-variant hover:text-primary font-medium"
+                  className="text-xs sm:text-sm text-slate-600 hover:text-teal-800 font-bold flex items-center gap-1"
                 >
                   ← Back to slots
                 </button>
                 <button
                   disabled={loading}
-                  className="bg-primary hover:bg-primary-hover disabled:opacity-50 text-white font-sans text-sm font-medium rounded-xl px-6 py-2.5 transition-colors shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
+                  className="vitalis-btn-primary disabled:opacity-50 font-sans text-sm font-bold rounded-xl px-6 py-2.5 shadow-sm focus:outline-none focus:ring-2 focus:ring-teal-500/40"
                 >
                   {loading ? "Confirming & Analyzing..." : "Confirm Appointment"}
                 </button>
@@ -296,34 +296,37 @@ export default function BookAppointment() {
         )}
 
         {step === STEPS.DONE && (
-          <div className="bg-surface rounded-2xl border border-outline-variant/40 shadow-card p-6 text-center sm:text-left">
-            <div className="w-12 h-12 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mb-4 sm:mx-0 mx-auto">
-              <span className="material-symbols-outlined text-[28px]">check_circle</span>
+          <div className="vitalis-glass-card rounded-3xl p-6 sm:p-8 shadow-sm text-center sm:text-left">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 text-emerald-700 border border-emerald-500/25 flex items-center justify-center mb-4 sm:mx-0 mx-auto shadow-xs">
+              <span className="material-symbols-outlined text-[32px]">check_circle</span>
             </div>
-            <h2 className="font-manrope font-bold text-xl sm:text-2xl text-on-surface mb-1">
+            <h2 className="font-manrope font-bold text-xl sm:text-2xl text-slate-900 mb-1">
               Appointment Confirmed!
             </h2>
-            <p className="font-sans text-xs sm:text-sm text-on-surface-variant mb-6">
+            <p className="font-sans text-xs sm:text-sm text-slate-600 mb-6 font-medium">
               A confirmation email and calendar event have been generated for you and your doctor.
             </p>
 
             {preVisitSummary && (
-              <div className="bg-surface-container-low rounded-xl p-5 text-left border border-outline-variant/30 text-xs sm:text-sm space-y-2 mb-6">
-                <div className="flex items-center gap-2 text-primary font-manrope font-bold text-xs uppercase tracking-wider">
-                  <span className="material-symbols-outlined text-[16px]">smart_toy</span>
+              <div className="vitalis-glass-card rounded-2xl p-5 text-left border border-white/90 text-xs sm:text-sm space-y-2.5 mb-6 shadow-xs">
+                <div className="flex items-center gap-2 text-teal-900 font-manrope font-bold text-xs uppercase tracking-wider">
+                  <span className="material-symbols-outlined text-[18px] text-teal-700">smart_toy</span>
                   AI Pre-Visit Assessment
                 </div>
-                <p>
-                  <strong>Urgency Assessment:</strong>{" "}
-                  <span className="inline-block px-2 py-0.5 rounded bg-primary/10 text-primary font-semibold text-xs">
+                <p className="text-slate-800">
+                  <strong className="text-slate-900">AI-Assessed Urgency:</strong>{" "}
+                  <span className="inline-block px-2.5 py-0.5 rounded-full bg-teal-500/15 text-teal-950 font-bold text-xs border border-teal-500/25">
                     {preVisitSummary.urgency}
                   </span>
                 </p>
-                <p>
-                  <strong>Chief Complaint:</strong> {preVisitSummary.chiefComplaint}
+                <p className="text-slate-800 font-medium">
+                  <strong className="text-slate-900">Chief Complaint:</strong> {preVisitSummary.chiefComplaint}
+                </p>
+                <p className="text-[11px] text-slate-500 pt-1 italic font-medium">
+                  Based on the symptoms you provided. This is an AI-assisted assessment, not a diagnosis.
                 </p>
                 {preVisitSummary._aiFailed && (
-                  <p className="text-amber-700 text-xs bg-amber-50 p-2 rounded border border-amber-200">
+                  <p className="text-amber-900 text-xs bg-amber-500/15 p-2.5 rounded-xl border border-amber-500/25 font-medium">
                     Note: AI analysis is temporarily unavailable — standard intake details recorded.
                   </p>
                 )}
@@ -332,7 +335,7 @@ export default function BookAppointment() {
 
             <button
               onClick={() => navigate("/patient")}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 bg-primary hover:bg-primary-hover text-white font-sans text-sm font-medium rounded-xl transition-colors shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 vitalis-btn-primary font-sans text-sm font-bold rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-teal-500/40"
             >
               <span>Return to Dashboard</span>
               <span className="material-symbols-outlined text-[18px]">arrow_forward</span>

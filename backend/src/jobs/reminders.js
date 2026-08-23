@@ -1,18 +1,31 @@
 import cron from "node-cron";
 import prisma from "../utils/db.js";
 import { sendEmail, retryFailedEmails, getTransporter } from "../services/email.js";
+import { formatDoctorDisplayName } from "../utils/formatters.js";
+import { createNotificationOnce, NotificationType } from "../services/notifications.js";
+
+let scheduledTask = null;
 
 /**
  * Every 5 minutes: send any due, unsent medication reminders, 24-hour appointment
  * reminders, and retry any emails that previously failed.
  */
 export function startBackgroundJobs() {
-  cron.schedule("*/5 * * * *", async () => {
+  if (scheduledTask) return;
+  scheduledTask = cron.schedule("*/5 * * * *", async () => {
     await sendDueMedicationReminders();
     await sendDueAppointmentReminders();
     await retryFailedEmails();
   });
   console.log("[jobs] background jobs scheduled (every 5 min)");
+}
+
+export function stopBackgroundJobs() {
+  if (scheduledTask) {
+    scheduledTask.stop();
+    scheduledTask = null;
+    console.log("[jobs] background jobs stopped");
+  }
 }
 
 export async function sendDueMedicationReminders() {
@@ -42,6 +55,24 @@ export async function sendDueMedicationReminders() {
       type: "REMINDER",
       appointmentId: reminder.appointmentId,
     });
+
+    // In-app Notification
+    if (reminder.appointment?.patientId) {
+      try {
+        await createNotificationOnce({
+          recipientId: reminder.appointment.patientId,
+          type: NotificationType.MEDICATION_REMINDER,
+          title: "Medication Reminder",
+          message: `It is time to take ${reminder.drugName} (${reminder.dose}).`,
+          relatedEntityId: reminder.id,
+          relatedEntityType: "MEDICATION_REMINDER",
+          actionUrl: "/patient/medications",
+          idempotencyKey: `med_reminder:${reminder.id}:${reminder.appointment.patientId}`,
+        });
+      } catch (notifErr) {
+        console.error("[reminders] In-app medication reminder notification failed (non-blocking):", notifErr.message);
+      }
+    }
   }
 }
 
@@ -78,8 +109,9 @@ export async function sendDueAppointmentReminders() {
 
     let claimedLog = null;
     const when = appt.slotStart.toLocaleString();
+    const doctorDisplayName = formatDoctorDisplayName(appt.doctor.user.name);
     const subject = "Upcoming Appointment Reminder (24 Hours)";
-    const text = `Reminder: You have an upcoming appointment with Dr. ${appt.doctor.user.name} on ${when}. Please arrive 10 minutes early.`;
+    const text = `Reminder: You have an upcoming appointment with ${doctorDisplayName} on ${when}. Please arrive 10 minutes early.`;
 
     try {
       claimedLog = await prisma.emailLog.create({

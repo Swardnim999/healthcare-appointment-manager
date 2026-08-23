@@ -158,4 +158,130 @@ describe('Phase 4: Google Calendar & OAuth Tests', () => {
     const badVerify = await verifyOAuthState('non-existent-or-tampered-state-token');
     assert.equal(badVerify, null);
   });
+
+  it('verifies Google Sign-In authorization URL construction and state generation', async () => {
+    const res = await fetch(`${baseUrl}/auth/google/url`);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.ok(data.url, 'Should return OAuth URL');
+
+    const urlObj = new URL(data.url);
+    assert.equal(urlObj.hostname, 'accounts.google.com');
+    assert.equal(urlObj.searchParams.get('client_id'), process.env.GOOGLE_CLIENT_ID);
+    assert.equal(urlObj.searchParams.get('redirect_uri'), process.env.GOOGLE_REDIRECT_URI);
+    assert.equal(urlObj.searchParams.get('response_type'), 'code');
+
+    const stateParam = urlObj.searchParams.get('state');
+    assert.ok(stateParam, 'OAuth URL must include cryptographically random state parameter');
+
+    // State must be stored in DB under AUTH_LOGIN
+    const stateRow = await prisma.oAuthState.findUnique({ where: { state: stateParam } });
+    assert.ok(stateRow, 'State must be recorded in OAuthState table');
+    assert.equal(stateRow.userId, 'AUTH_LOGIN');
+    assert.equal(stateRow.used, false);
+  });
+
+  it('rejects Google OAuth callback when code or state is missing or invalid', async () => {
+    // 1. Missing state
+    const resNoState = await fetch(`${baseUrl}/calendar/oauth/callback?code=mock_code`);
+    assert.equal(resNoState.status, 400);
+    const textNoState = await resNoState.text();
+    assert.ok(textNoState.includes('Missing authorization code or state parameter'));
+
+    // 2. Missing code
+    const resNoCode = await fetch(`${baseUrl}/calendar/oauth/callback?state=mock_state`);
+    assert.equal(resNoCode.status, 400);
+
+    // 3. Invalid/tampered state
+    const resBadState = await fetch(`${baseUrl}/calendar/oauth/callback?code=mock_code&state=non_existent_state`);
+    assert.equal(resBadState.status, 400);
+    const textBadState = await resBadState.text();
+    assert.ok(textBadState.includes('Invalid or expired OAuth state'));
+  });
+
+  it('completes Google Sign-In flow via secure exchange code handoff: zero tokens in URL, atomic code consumption, and replay protection', async () => {
+    const googleUserEmail = `google.patient.${Date.now()}@example.com`;
+    const googleUserName = 'Google Test Patient';
+
+    setCalendarClientMock({
+      handleLogin: async (code) => {
+        assert.equal(code, 'valid_google_auth_code');
+        return await prisma.user.create({
+          data: {
+            name: googleUserName,
+            email: googleUserEmail,
+            passwordHash: 'oauth_managed_no_plain_password',
+            role: 'PATIENT',
+            isEmailVerified: true,
+          },
+        });
+      },
+    });
+
+    const state = await createOAuthState('AUTH_LOGIN');
+
+    const res = await fetch(`${baseUrl}/calendar/oauth/callback?code=valid_google_auth_code&state=${state}`, {
+      redirect: 'manual',
+    });
+
+    assert.equal(res.status, 302, 'Should redirect to frontend login with exchangeCode');
+    const location = res.headers.get('location');
+    assert.ok(location, 'Must contain Location header');
+    assert.ok(location.startsWith(process.env.FRONTEND_URL || 'http://localhost:5173'));
+
+    const redirectUrl = new URL(location);
+    const exchangeCode = redirectUrl.searchParams.get('exchangeCode');
+    const tokenInUrl = redirectUrl.searchParams.get('token');
+    const refreshTokenInUrl = redirectUrl.searchParams.get('refreshToken');
+    const userInUrl = redirectUrl.searchParams.get('user');
+
+    // SECURITY ASSERTIONS: ZERO SENSITIVE DATA IN BROWSER URL
+    assert.ok(exchangeCode, 'Redirect URL must contain an opaque single-use exchangeCode');
+    assert.equal(tokenInUrl, null, 'CRITICAL: JWT access token must NEVER appear in the redirect URL');
+    assert.equal(refreshTokenInUrl, null, 'CRITICAL: Refresh token must NEVER appear in the redirect URL');
+    assert.equal(userInUrl, null, 'CRITICAL: User JSON must NEVER appear in the redirect URL');
+
+    // State must be marked used to prevent OAuth callback replay
+    const consumedState = await prisma.oAuthState.findUnique({ where: { state } });
+    assert.equal(consumedState.used, true);
+
+    // Replaying same callback with consumed state must fail
+    const replayRes = await fetch(`${baseUrl}/calendar/oauth/callback?code=valid_google_auth_code&state=${state}`, {
+      redirect: 'manual',
+    });
+    assert.equal(replayRes.status, 400);
+
+    // SECURE BACKEND EXCHANGE: Exchange single-use exchangeCode for session JWT
+    const exchangeRes = await fetch(`${baseUrl}/auth/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exchangeCode }),
+    });
+
+    assert.equal(exchangeRes.status, 200, 'Exchange code should successfully resolve to JWT session');
+    const sessionData = await exchangeRes.json();
+    assert.ok(sessionData.token, 'Exchange response must return signed JWT in JSON body');
+    assert.ok(sessionData.user, 'Exchange response must return user DTO in JSON body');
+    assert.equal(sessionData.user.email, googleUserEmail);
+    assert.equal(sessionData.user.name, googleUserName);
+    assert.equal(sessionData.user.role, 'PATIENT');
+    assert.equal(sessionData.user.passwordHash, undefined, 'passwordHash must never be exposed');
+
+    // REPLAY ATTACK ON EXCHANGE CODE: Code must be consumed and unusable again
+    const replayExchangeRes = await fetch(`${baseUrl}/auth/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exchangeCode }),
+    });
+    assert.equal(replayExchangeRes.status, 400, 'Replaying exchange code must be rejected with 400');
+
+    // TAMPERED EXCHANGE CODE:
+    const tamperedExchangeRes = await fetch(`${baseUrl}/auth/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exchangeCode: 'tampered-invalid-exchange-token' }),
+    });
+    assert.equal(tamperedExchangeRes.status, 400, 'Tampered exchange code must be rejected with 400');
+  });
 });
+

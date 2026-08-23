@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { formatDoctorName } from "../utils/formatters";
 
 export default function RecentAppointmentsList({ appointments = [], loading }) {
@@ -6,38 +7,49 @@ export default function RecentAppointmentsList({ appointments = [], loading }) {
 
   if (loading) {
     return (
-      <section id="appointments" className="bg-surface rounded-2xl border border-outline-variant/40 shadow-card p-6 animate-pulse">
-        <div className="h-6 w-48 bg-surface-container-low rounded mb-6"></div>
+      <section id="appointments" className="vitalis-glass-card rounded-2xl p-6 animate-pulse">
+        <div className="h-6 w-48 bg-white/60 rounded mb-6"></div>
         <div className="space-y-3">
-          <div className="h-16 bg-surface-container-low rounded-xl"></div>
-          <div className="h-16 bg-surface-container-low rounded-xl"></div>
+          <div className="h-16 bg-white/60 rounded-xl"></div>
+          <div className="h-16 bg-white/60 rounded-xl"></div>
         </div>
       </section>
     );
   }
 
   return (
-    <section id="appointments" className="bg-surface rounded-2xl border border-outline-variant/40 shadow-card p-6 transition-all hover:border-outline-variant/60">
+    <section id="appointments" className="vitalis-glass-card vitalis-glass-card-hover rounded-2xl p-6 transition-all">
       <div className="flex justify-between items-center mb-5">
-        <h3 className="font-manrope font-bold text-lg text-on-surface">Recent Appointments</h3>
-        <span className="font-sans text-xs text-on-surface-variant font-medium">
-          {appointments.length} {appointments.length === 1 ? "record" : "records"}
-        </span>
+        <div className="flex items-center gap-2">
+          <h3 className="font-manrope font-bold text-lg text-slate-900">Recent Appointments</h3>
+          {appointments.length > 0 && (
+            <span className="font-sans text-xs text-slate-500 font-semibold">
+              ({appointments.length})
+            </span>
+          )}
+        </div>
+        <Link
+          to="/patient/appointments"
+          className="text-xs font-semibold text-teal-700 hover:text-teal-900 hover:underline flex items-center gap-0.5 transition-colors"
+        >
+          <span>View All</span>
+          <span className="material-symbols-outlined text-[14px]">chevron_right</span>
+        </Link>
       </div>
 
       {appointments.length === 0 ? (
-        <div className="text-center py-8 bg-surface-container-low/50 rounded-xl border border-outline-variant/30">
-          <div className="w-10 h-10 rounded-full bg-surface-container text-on-surface-variant flex items-center justify-center mx-auto mb-2">
+        <div className="text-center py-8 bg-white/50 backdrop-blur-md rounded-xl border border-white/80 shadow-xs">
+          <div className="w-10 h-10 rounded-full bg-teal-500/10 text-teal-700 flex items-center justify-center mx-auto mb-2 border border-teal-500/20 shadow-xs">
             <span className="material-symbols-outlined text-[20px]">history</span>
           </div>
-          <p className="font-sans text-sm text-on-surface-variant font-medium">No past appointments</p>
-          <p className="font-sans text-xs text-on-surface-variant/80 mt-0.5">
+          <p className="font-sans text-sm text-slate-800 font-semibold">No past appointments</p>
+          <p className="font-sans text-xs text-slate-500 mt-0.5">
             Your completed consultations and visit summaries will be listed here.
           </p>
         </div>
       ) : (
-        <div className="flex flex-col divide-y divide-outline-variant/20">
-          {appointments.map((a) => {
+        <div className="flex flex-col divide-y divide-slate-200/60">
+          {appointments.slice(0, 5).map((a) => {
             const startDate = new Date(a.slotStart);
             const formattedDate = startDate.toLocaleDateString("en-US", {
               month: "short",
@@ -52,7 +64,7 @@ export default function RecentAppointmentsList({ appointments = [], loading }) {
               <div key={a.id} className="py-3.5 first:pt-0 last:pb-0 group">
                 <div
                   onClick={() => setExpandedId(isExpanded ? null : a.id)}
-                  className="flex items-center justify-between p-2 rounded-xl hover:bg-surface-container-low transition-colors cursor-pointer"
+                  className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/60 transition-all cursor-pointer"
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
@@ -62,24 +74,35 @@ export default function RecentAppointmentsList({ appointments = [], loading }) {
                   }}
                 >
                   <div className="flex items-center gap-3.5">
-                    <div className="w-10 h-10 rounded-full bg-surface-container-low flex items-center justify-center text-primary border border-outline-variant/30 flex-shrink-0 group-hover:bg-primary/10 transition-colors">
+                    <div className="w-10 h-10 rounded-xl bg-teal-500/15 text-teal-800 flex items-center justify-center font-bold text-xs border border-teal-500/20 flex-shrink-0 group-hover:bg-teal-500/25 group-hover:text-teal-900 transition-all shadow-xs">
                       <span className="material-symbols-outlined text-[20px]">stethoscope</span>
                     </div>
                     <div>
-                      <p className="font-manrope font-semibold text-sm text-on-surface">{specialization}</p>
-                      <p className="font-sans text-xs text-on-surface-variant">
-                        {doctorName} • {formattedDate}
+                      <h4 className="font-manrope font-bold text-sm text-slate-900 group-hover:text-teal-800 transition-colors">
+                        {doctorName}
+                      </h4>
+                      <p className="font-sans text-xs text-slate-600">
+                        {specialization} • <span className="font-semibold text-slate-800">{formattedDate}</span>
                       </p>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2.5">
-                    <span className="hidden sm:inline-block bg-emerald-50 text-emerald-700 border border-emerald-200/80 font-sans text-[11px] font-medium px-2.5 py-0.5 rounded-full">
-                      {a.status === "COMPLETED" ? "Completed" : a.status}
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider shadow-xs ${
+                        a.status === "COMPLETED"
+                          ? "bg-emerald-500/15 text-emerald-800 border border-emerald-500/25"
+                          : a.status === "CANCELLED" || a.status === "CANCELLED_BY_LEAVE"
+                          ? "bg-slate-200/80 text-slate-700 border border-slate-300"
+                          : "bg-teal-500/15 text-teal-800 border border-teal-500/25"
+                      }`}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-current"></span>
+                      {a.status}
                     </span>
                     <span
-                      className={`material-symbols-outlined text-outline-variant group-hover:text-primary transition-transform duration-200 ${
-                        isExpanded ? "rotate-90 text-primary" : ""
+                      className={`material-symbols-outlined text-slate-400 group-hover:text-teal-800 transition-transform duration-200 ${
+                        isExpanded ? "rotate-90 text-teal-800" : ""
                       }`}
                     >
                       chevron_right
@@ -89,20 +112,31 @@ export default function RecentAppointmentsList({ appointments = [], loading }) {
 
                 {/* Expanded Visit Summary / Notes */}
                 {isExpanded && (
-                  <div className="mt-2 ml-4 sm:ml-14 p-4 bg-surface-container-low/80 rounded-xl border border-outline-variant/30 text-xs sm:text-sm space-y-2 animate-in fade-in duration-150">
-                    <p className="font-manrope font-semibold text-xs text-on-surface uppercase tracking-wider">
+                  <div className="mt-2 ml-4 sm:ml-14 p-4 bg-white/60 backdrop-blur-md rounded-xl border border-white/90 text-xs sm:text-sm space-y-2 animate-in fade-in duration-150 shadow-xs">
+                    <p className="font-manrope font-bold text-xs text-slate-900 uppercase tracking-wider">
                       Visit Summary
                     </p>
                     {a.postVisitSummary?.summary ? (
-                      <p className="text-on-surface-variant leading-relaxed">{a.postVisitSummary.summary}</p>
+                      <p className="text-slate-700 leading-relaxed font-medium">{a.postVisitSummary.summary}</p>
                     ) : (
-                      <p className="text-on-surface-variant italic">No post-visit notes recorded.</p>
+                      <p className="text-slate-500 italic">No post-visit notes recorded.</p>
                     )}
 
-                    {a.postVisitSummary?.medicationSchedule && a.postVisitSummary.medicationSchedule.length > 0 && (
-                      <div className="mt-2 pt-2 border-t border-outline-variant/20">
-                        <p className="font-semibold text-xs text-on-surface mb-1">Prescribed Medications:</p>
-                        <ul className="list-disc list-inside space-y-0.5 text-on-surface-variant text-xs">
+                    {Array.isArray(a.prescription) && a.prescription.length > 0 ? (
+                      <div className="mt-2 pt-2 border-t border-slate-200/60">
+                        <p className="font-bold text-xs text-slate-900 mb-1">Prescribed Medications:</p>
+                        <ul className="list-disc list-inside space-y-0.5 text-slate-700 text-xs font-medium">
+                          {a.prescription.map((m, idx) => (
+                            <li key={idx}>
+                              <strong>{m.drug}</strong>: {m.dose} • {m.frequency} ({m.days} days)
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : a.postVisitSummary?.medicationSchedule && a.postVisitSummary.medicationSchedule.length > 0 ? (
+                      <div className="mt-2 pt-2 border-t border-slate-200/60">
+                        <p className="font-bold text-xs text-slate-900 mb-1">Prescribed Medications:</p>
+                        <ul className="list-disc list-inside space-y-0.5 text-slate-700 text-xs font-medium">
                           {a.postVisitSummary.medicationSchedule.map((m, idx) => (
                             <li key={idx}>
                               <strong>{m.drug}</strong>: {m.instructions}
@@ -110,12 +144,23 @@ export default function RecentAppointmentsList({ appointments = [], loading }) {
                           ))}
                         </ul>
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 )}
               </div>
             );
           })}
+
+          {appointments.length > 5 && (
+            <div className="pt-3">
+              <Link
+                to="/patient/appointments"
+                className="w-full text-center py-2.5 bg-white/70 hover:bg-white/90 text-teal-800 rounded-xl text-xs font-semibold transition-all block border border-white/90 shadow-xs"
+              >
+                View all {appointments.length} appointments &rarr;
+              </Link>
+            </div>
+          )}
         </div>
       )}
     </section>

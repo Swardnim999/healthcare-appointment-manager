@@ -2,6 +2,8 @@ import { google } from "googleapis";
 import crypto from "crypto";
 import prisma from "../utils/db.js";
 
+import bcrypt from "bcryptjs";
+
 let mockCalendarClient = null;
 
 export function setCalendarClientMock(mock) {
@@ -12,7 +14,7 @@ export function getCalendarClientMock() {
   return mockCalendarClient;
 }
 
-function getOAuthClient() {
+export function getOAuthClient() {
   return new google.auth.OAuth2(
     process.env.GOOGLE_CLIENT_ID,
     process.env.GOOGLE_CLIENT_SECRET,
@@ -24,9 +26,9 @@ function getOAuthClient() {
  * Creates a cryptographically random, one-time, time-limited OAuth state token
  * stored in the OAuthState table.
  */
-export async function createOAuthState(userId) {
+export async function createOAuthState(userId, ttlMs = 15 * 60 * 1000) {
   const state = crypto.randomBytes(32).toString("hex");
-  const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 min expiry
+  const expiresAt = new Date(Date.now() + ttlMs);
   await prisma.oAuthState.create({
     data: {
       state,
@@ -108,6 +110,85 @@ export async function handleOAuthCallback(code, userId) {
       expiryDate: new Date(tokens.expiry_date),
     },
   });
+}
+
+/**
+ * Handles exchange of authorization code during Google Sign-In,
+ * fetches user profile, finds/creates user, and updates googleToken if provided.
+ */
+export async function handleGoogleAuthLogin(code, req) {
+  if (mockCalendarClient && typeof mockCalendarClient.handleLogin === "function") {
+    return await mockCalendarClient.handleLogin(code, req);
+  }
+
+  const oAuth2Client = getOAuthClient();
+  const { tokens } = await oAuth2Client.getToken(code);
+  oAuth2Client.setCredentials(tokens);
+
+  let email, name;
+  if (tokens.id_token) {
+    try {
+      const ticket = await oAuth2Client.verifyIdToken({
+        idToken: tokens.id_token,
+        audience: process.env.GOOGLE_CLIENT_ID,
+      });
+      const payload = ticket.getPayload();
+      email = payload?.email;
+      name = payload?.name;
+    } catch (err) {
+      console.warn("[calendar] verifyIdToken failed, fetching userinfo:", err.message);
+    }
+  }
+
+  if (!email) {
+    const oauth2 = google.oauth2({ version: "v2", auth: oAuth2Client });
+    const userInfo = await oauth2.userinfo.get();
+    email = userInfo.data?.email;
+    name = userInfo.data?.name;
+  }
+
+  if (!email) {
+    throw new Error("Unable to retrieve email from Google OAuth response");
+  }
+
+  let user = await prisma.user.findUnique({ where: { email } });
+  if (!user) {
+    const randomPassword = crypto.randomBytes(32).toString("hex");
+    const passwordHash = await bcrypt.hash(randomPassword, 10);
+    user = await prisma.user.create({
+      data: {
+        name: name || email.split("@")[0],
+        email,
+        passwordHash,
+        role: "PATIENT",
+        isEmailVerified: true,
+      },
+    });
+  } else if (!user.isEmailVerified) {
+    user = await prisma.user.update({
+      where: { id: user.id },
+      data: { isEmailVerified: true },
+    });
+  }
+
+  if (tokens.access_token && tokens.refresh_token) {
+    await prisma.googleToken.upsert({
+      where: { userId: user.id },
+      update: {
+        accessToken: tokens.access_token,
+        refreshToken: tokens.refresh_token,
+        expiryDate: new Date(tokens.expiry_date || Date.now() + 3600000),
+      },
+      create: {
+        userId: user.id,
+        accessToken: tokens.access_token,
+        refreshToken: tokens.refresh_token,
+        expiryDate: new Date(tokens.expiry_date || Date.now() + 3600000),
+      },
+    });
+  }
+
+  return user;
 }
 
 async function getClientForUser(userId) {

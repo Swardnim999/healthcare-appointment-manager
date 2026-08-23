@@ -1,20 +1,121 @@
 import { useEffect, useState } from "react";
-import { api } from "../../api";
+import { useSearchParams, useNavigate } from "react-router-dom";
+import { api, getUser } from "../../api";
+import { formatDoctorName } from "../../utils/formatters";
+import DoctorHeader from "../../components/doctor/DoctorHeader.jsx";
+import DoctorMetricsBar from "../../components/doctor/DoctorMetricsBar.jsx";
+import DoctorAppointmentCard from "../../components/doctor/DoctorAppointmentCard.jsx";
+import DoctorConsultationModal from "../../components/doctor/DoctorConsultationModal.jsx";
+import DoctorCompletedVisitModal from "../../components/doctor/DoctorCompletedVisitModal.jsx";
+import DoctorRescheduleModal from "../../components/doctor/DoctorRescheduleModal.jsx";
+import DoctorCancelModal from "../../components/doctor/DoctorCancelModal.jsx";
+import DoctorScheduleCard from "../../components/doctor/DoctorScheduleCard.jsx";
+import DoctorEditScheduleModal from "../../components/doctor/DoctorEditScheduleModal.jsx";
 
 export default function DoctorDashboard() {
-  const [appointments, setAppointments] = useState([]);
-  const [activeId, setActiveId] = useState(null);
-  const [notes, setNotes] = useState("");
-  const [prescription, setPrescription] = useState([{ drug: "", dose: "", frequency: "once daily", days: 3 }]);
-  const [error, setError] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [calendarConnected, setCalendarConnected] = useState(false);
+  const [searchParams] = useSearchParams();
+  const urlTab = searchParams.get("tab");
+  const navigate = useNavigate();
 
-  function load() {
-    api("/appointments/doctor/mine").then(setAppointments).catch((e) => setError(e.message));
-    api("/calendar/status").then((data) => setCalendarConnected(data.connected)).catch(() => setCalendarConnected(false));
+  const user = getUser();
+  const doctorName = formatDoctorName(user?.name || "Doctor");
+
+  const [appointments, setAppointments] = useState([]);
+  const [doctorProfile, setDoctorProfile] = useState(null);
+  const [calendarConnected, setCalendarConnected] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [successToast, setSuccessToast] = useState("");
+
+  // Filters and Tabs: "queue" | "today" | "completed" | "cancelled"
+  const [activeTab, setActiveTab] = useState(urlTab === "completed" ? "completed" : "queue");
+
+  useEffect(() => {
+    if (urlTab === "completed") {
+      setActiveTab("completed");
+    } else if (urlTab === "today") {
+      setActiveTab("today");
+    } else if (urlTab === "cancelled") {
+      setActiveTab("cancelled");
+    } else if (!urlTab) {
+      setActiveTab("queue");
+    }
+  }, [urlTab]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [urgencyFilter, setUrgencyFilter] = useState("ALL"); // "ALL" | "HIGH" | "MEDIUM" | "LOW"
+
+  // Consultation Modal State
+  const [consultingAppt, setConsultingAppt] = useState(null);
+  const [submittingVisit, setSubmittingVisit] = useState(false);
+  const [consultationError, setConsultationError] = useState("");
+
+  // Completed Visit Inspection Modal State
+  const [completedViewAppt, setCompletedViewAppt] = useState(null);
+
+  // Reschedule Modal State
+  const [reschedulingAppt, setReschedulingAppt] = useState(null);
+  const [rescheduleDate, setRescheduleDate] = useState("");
+  const [availableSlots, setAvailableSlots] = useState([]);
+  const [selectedSlot, setSelectedSlot] = useState("");
+  const [loadingSlots, setLoadingSlots] = useState(false);
+  const [rescheduleError, setRescheduleError] = useState("");
+  const [rescheduleSuccess, setRescheduleSuccess] = useState("");
+  const [rescheduling, setRescheduling] = useState(false);
+
+  // Cancel Modal State
+  const [cancellingAppt, setCancellingAppt] = useState(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState("");
+
+  // Edit Schedule Modal State
+  const [editingSchedule, setEditingSchedule] = useState(false);
+
+  function handleScheduleSaved(updatedProfile) {
+    if (updatedProfile) {
+      setDoctorProfile(updatedProfile);
+    }
+    loadData();
+    if (updatedProfile?.warning) {
+      triggerToast(updatedProfile.warning);
+    } else {
+      triggerToast("Practice schedule and consultation slot duration updated successfully!");
+    }
   }
-  useEffect(load, []);
+
+  function loadData() {
+    setLoading(true);
+    setError("");
+    Promise.allSettled([
+      api("/appointments/doctor/mine"),
+      api("/doctors/me"),
+      api("/calendar/status"),
+    ])
+      .then(([apptsRes, profileRes, calRes]) => {
+        if (apptsRes.status === "fulfilled") {
+          setAppointments(Array.isArray(apptsRes.value) ? apptsRes.value : []);
+        } else {
+          setError(apptsRes.reason?.message || "Failed to load appointments");
+        }
+
+        if (profileRes.status === "fulfilled") {
+          setDoctorProfile(profileRes.value);
+        }
+
+        if (calRes.status === "fulfilled") {
+          setCalendarConnected(Boolean(calRes.value?.connected));
+        }
+      })
+      .finally(() => setLoading(false));
+  }
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  function triggerToast(msg) {
+    setSuccessToast(msg);
+    setTimeout(() => setSuccessToast(""), 4000);
+  }
 
   async function connectCalendar() {
     try {
@@ -25,127 +126,538 @@ export default function DoctorDashboard() {
     }
   }
 
-  function updateMed(i, field, value) {
-    const next = [...prescription];
-    next[i][field] = value;
-    setPrescription(next);
-  }
-  function addMed() {
-    setPrescription([...prescription, { drug: "", dose: "", frequency: "once daily", days: 3 }]);
+  // --- Consultation / Visit Handlers ---
+  function handleStartConsultation(appt) {
+    if (!appt) return;
+    navigate(`/doctor/appointments/${appt.id}`);
   }
 
-  async function submitVisit(id) {
-    setSubmitting(true);
-    setError("");
+  async function handleSubmitVisit(appointmentId, payload) {
+    setSubmittingVisit(true);
+    setConsultationError("");
     try {
-      await api(`/appointments/${id}/complete`, {
+      await api(`/appointments/${appointmentId}/complete`, {
         method: "POST",
-        body: { clinicalNotes: notes, prescription },
+        body: payload,
       });
-      setActiveId(null);
-      setNotes("");
-      setPrescription([{ drug: "", dose: "", frequency: "once daily", days: 3 }]);
-      load();
+      setConsultingAppt(null);
+      triggerToast("Consultation completed and patient summary generated!");
+      setActiveTab("completed");
+      await loadData();
     } catch (err) {
-      setError(err.message);
+      setConsultationError(err.message || "Failed to complete visit");
     } finally {
-      setSubmitting(false);
+      setSubmittingVisit(false);
     }
   }
 
-  const urgencyColor = { HIGH: "bg-red-100 text-red-700", MEDIUM: "bg-amber-100 text-amber-700", LOW: "bg-green-100 text-green-700" };
+  // --- Reschedule Handlers ---
+  function startReschedule(appt) {
+    setReschedulingAppt(appt);
+    setRescheduleError("");
+    setRescheduleSuccess("");
+    setSelectedSlot("");
+    const defaultDate = appt.slotStart.slice(0, 10);
+    setRescheduleDate(defaultDate);
+    fetchSlotsForDate(appt.doctorId, defaultDate);
+  }
+
+  async function fetchSlotsForDate(docId, date) {
+    if (!date || !docId) return;
+    setLoadingSlots(true);
+    setRescheduleError("");
+    setSelectedSlot("");
+    try {
+      const data = await api(`/doctors/${docId}/slots?date=${date}`);
+      if (!data.available) {
+        setAvailableSlots([]);
+        setRescheduleError(data.reason || "You are unavailable on this date");
+      } else {
+        setAvailableSlots(data.slots || []);
+      }
+    } catch (err) {
+      setAvailableSlots([]);
+      setRescheduleError(err.message);
+    } finally {
+      setLoadingSlots(false);
+    }
+  }
+
+  async function confirmReschedule() {
+    if (!selectedSlot || !reschedulingAppt) return;
+    setRescheduling(true);
+    setRescheduleError("");
+    try {
+      await api(`/appointments/${reschedulingAppt.id}/reschedule`, {
+        method: "POST",
+        body: { newSlotStart: selectedSlot },
+      });
+      setRescheduleSuccess("Appointment rescheduled successfully!");
+      setTimeout(() => {
+        setReschedulingAppt(null);
+        triggerToast("Appointment rescheduled and patient notified by email.");
+        loadData();
+      }, 900);
+    } catch (err) {
+      setRescheduleError(err.message || "Failed to reschedule appointment");
+    } finally {
+      setRescheduling(false);
+    }
+  }
+
+  // --- Cancel Handlers ---
+  function startCancel(appt) {
+    setCancellingAppt(appt);
+    setCancelError("");
+  }
+
+  async function confirmCancel() {
+    if (!cancellingAppt) return;
+    setCancelling(true);
+    setCancelError("");
+    try {
+      await api(`/appointments/${cancellingAppt.id}/cancel`, { method: "POST" });
+      setCancellingAppt(null);
+      triggerToast("Appointment cancelled. Patient was notified via email.");
+      loadData();
+    } catch (err) {
+      setCancelError(err.message || "Failed to cancel appointment");
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  // --- Filtering & Sorting ---
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const isToday = (isoDate) => {
+    if (!isoDate) return false;
+    const date = new Date(isoDate);
+    const localDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    return isoDate.startsWith(todayStr) || localDate === todayStr;
+  };
+
+  const bookedAppts = appointments.filter((a) => a.status === "BOOKED");
+  const todayAppts = appointments.filter((a) => a.status === "BOOKED" && isToday(a.slotStart));
+  const completedAppts = appointments.filter((a) => a.status === "COMPLETED");
+  const cancelledAppts = appointments.filter((a) => a.status === "CANCELLED" || a.status === "CANCELLED_BY_LEAVE");
+
+  const filteredAppointments = appointments.filter((a) => {
+    // Tab filter - strict categorization
+    if (activeTab === "queue") {
+      if (a.status !== "BOOKED") return false;
+    } else if (activeTab === "today") {
+      if (a.status !== "BOOKED" || !isToday(a.slotStart)) return false;
+    } else if (activeTab === "completed") {
+      if (a.status !== "COMPLETED") return false;
+    } else if (activeTab === "cancelled") {
+      if (a.status !== "CANCELLED" && a.status !== "CANCELLED_BY_LEAVE") return false;
+    } else {
+      // Default: Active Queue shows BOOKED only
+      if (a.status !== "BOOKED") return false;
+    }
+
+    // Urgency filter
+    if (urgencyFilter !== "ALL" && a.urgency !== urgencyFilter) return false;
+
+    // Search filter (patient name, email, or chief complaint)
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      const nameMatch = a.patient?.name?.toLowerCase().includes(q);
+      const emailMatch = a.patient?.email?.toLowerCase().includes(q);
+      const complaintMatch = a.preVisitSummary?.chiefComplaint?.toLowerCase().includes(q);
+      const symptomMatch = a.symptomText?.toLowerCase().includes(q);
+      if (!nameMatch && !emailMatch && !complaintMatch && !symptomMatch) return false;
+    }
+
+    return true;
+  });
+
+  const currentDateFormatted = new Date().toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
 
   return (
-    <div className="max-w-3xl mx-auto p-6">
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-brand-700">Doctor Dashboard</h1>
-        {calendarConnected ? (
-          <span className="text-xs bg-green-100 text-green-700 px-2 py-1 rounded font-medium">
-            ✓ Google Calendar Connected
-          </span>
-        ) : (
-          <button
-            onClick={connectCalendar}
-            className="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1.5 rounded font-medium border border-slate-300 transition"
-          >
-            📅 Connect Google Calendar
-          </button>
-        )}
-      </div>
-      {error && <p className="text-red-600 mb-4">{error}</p>}
+    <div className="min-h-screen bg-transparent text-slate-800 antialiased flex flex-col font-sans">
+      {/* Vitalis Doctor Header */}
+      <DoctorHeader
+        user={user}
+        doctorProfile={doctorProfile}
+        calendarConnected={calendarConnected}
+        onConnectCalendar={connectCalendar}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+      />
 
-      <div className="space-y-4">
-        {appointments.map((a) => (
-          <div key={a.id} className="bg-white rounded-xl shadow p-5">
-            <div className="flex justify-between items-start">
-              <div>
-                <p className="font-semibold">{a.patient.name}</p>
-                <p className="text-sm text-slate-500">{new Date(a.slotStart).toLocaleString()}</p>
-              </div>
-              {a.urgency && (
-                <span className={`text-xs px-2 py-1 rounded font-medium ${urgencyColor[a.urgency] || ""}`}>
-                  {a.urgency} urgency
-                </span>
-              )}
+      {/* Main Clinical Workspace */}
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-10 pt-6 sm:pt-8 pb-20">
+        {/* Workspace Title & Quick Actions */}
+        <header className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-3">
+              <h1 className="font-manrope font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight">
+                {doctorName}'s Clinical Desk
+              </h1>
+              <span className="hidden sm:inline-block text-[11px] font-bold tracking-wider uppercase px-3 py-1 bg-teal-500/15 text-teal-900 rounded-full border border-teal-500/25 shadow-xs">
+                Active Session
+              </span>
             </div>
+            <p className="font-sans text-xs sm:text-sm text-slate-600 mt-1 font-medium">
+              {currentDateFormatted} · Practice Specialization: {doctorProfile?.specialization || "General Practice"}
+            </p>
+          </div>
 
-            {a.preVisitSummary && (
-              <div className="mt-3 bg-slate-50 rounded p-3 text-sm">
-                <p><strong>Chief complaint:</strong> {a.preVisitSummary.chiefComplaint}</p>
-                {a.preVisitSummary.suggestedQuestions?.length > 0 && (
-                  <div className="mt-1">
-                    <strong>Suggested questions:</strong>
-                    <ul className="list-disc list-inside text-slate-600">
-                      {a.preVisitSummary.suggestedQuestions.map((q, i) => <li key={i}>{q}</li>)}
-                    </ul>
-                  </div>
-                )}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={loadData}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-teal-900 vitalis-btn-secondary rounded-xl shadow-xs"
+              title="Refresh queue data"
+            >
+              <span className={`material-symbols-outlined text-[16px] text-teal-700 ${loading ? "animate-spin" : ""}`}>
+                refresh
+              </span>
+              <span>Refresh Queue</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Global Toast Notification */}
+        {successToast && (
+          <div className="mb-6 p-4 bg-emerald-500/15 text-emerald-900 rounded-2xl border border-emerald-500/25 text-xs sm:text-sm flex items-center justify-between shadow-xs animate-in fade-in slide-in-from-top-2 font-medium">
+            <div className="flex items-center gap-2.5">
+              <span className="material-symbols-outlined text-[20px] text-emerald-700">
+                check_circle
+              </span>
+              <span>{successToast}</span>
+            </div>
+            <button
+              onClick={() => setSuccessToast("")}
+              className="text-xs uppercase font-bold tracking-wider hover:underline text-emerald-800"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Global Error Banner */}
+        {error && (
+          <div className="mb-6 p-4 bg-red-500/15 text-red-900 rounded-2xl border border-red-500/25 text-xs sm:text-sm flex items-center justify-between shadow-xs font-medium">
+            <div className="flex items-center gap-2.5">
+              <span className="material-symbols-outlined text-[20px] text-red-600">error</span>
+              <span>{error}</span>
+            </div>
+            <button
+              onClick={() => setError("")}
+              className="text-xs uppercase font-bold tracking-wider hover:underline text-red-700"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Clinical KPI Metrics Bar */}
+        <DoctorMetricsBar appointments={appointments} loading={loading} />
+
+        {/* Workspace Layout Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
+          {/* Main Patient Queue / Appointments Column (8 cols) */}
+          <div className="lg:col-span-8 space-y-6">
+            {/* Filter & Segment Controls Card */}
+            <div className="vitalis-glass-card rounded-2xl p-4 sm:p-5 space-y-4 shadow-sm">
+              {/* Segmented Queue Tabs */}
+              <div className="flex items-center gap-1.5 p-1 bg-white/50 backdrop-blur-md rounded-xl border border-white/80 overflow-x-auto shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("queue")}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${
+                    activeTab === "queue"
+                      ? "bg-gradient-to-r from-blue-600 via-sky-600 to-teal-600 text-white shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[16px]">pending_actions</span>
+                  <span>Active Queue ({bookedAppts.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("today")}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${
+                    activeTab === "today"
+                      ? "bg-gradient-to-r from-blue-600 via-sky-600 to-teal-600 text-white shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[16px]">today</span>
+                  <span>Today's Visits ({todayAppts.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("completed")}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${
+                    activeTab === "completed"
+                      ? "bg-gradient-to-r from-blue-600 via-sky-600 to-teal-600 text-white shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[16px]">task_alt</span>
+                  <span>Completed ({completedAppts.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("cancelled")}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${
+                    activeTab === "cancelled"
+                      ? "bg-gradient-to-r from-blue-600 via-sky-600 to-teal-600 text-white shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[16px]">event_busy</span>
+                  <span>Cancelled ({cancelledAppts.length})</span>
+                </button>
               </div>
-            )}
 
-            {a.status === "BOOKED" && activeId !== a.id && (
-              <button onClick={() => setActiveId(a.id)} className="mt-3 text-brand-600 text-sm font-medium hover:underline">
-                + Add post-visit notes
-              </button>
-            )}
-            {a.status === "COMPLETED" && (
-              <span className="inline-block mt-3 text-xs px-2 py-1 rounded bg-green-100 text-green-700 font-medium">COMPLETED</span>
-            )}
+              {/* Search & Urgency Filters */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1">
+                {/* Search input */}
+                <div className="relative flex-1">
+                  <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-slate-400">
+                    search
+                  </span>
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search by patient name, email, or symptoms..."
+                    className="w-full vitalis-glass-input rounded-xl pl-9 pr-8 py-2 text-xs text-slate-900 placeholder:text-slate-400 outline-none transition-all font-medium"
+                  />
+                  {searchQuery && (
+                    <button
+                      onClick={() => setSearchQuery("")}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">close</span>
+                    </button>
+                  )}
+                </div>
 
-            {activeId === a.id && (
-              <div className="mt-4 border-t pt-4 space-y-3">
-                <textarea
-                  className="w-full border rounded px-3 py-2 h-24 text-sm"
-                  placeholder="Clinical notes..."
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                />
-                {prescription.map((p, i) => (
-                  <div key={i} className="grid grid-cols-4 gap-2">
-                    <input className="border rounded px-2 py-1 text-sm" placeholder="Drug" value={p.drug} onChange={(e) => updateMed(i, "drug", e.target.value)} />
-                    <input className="border rounded px-2 py-1 text-sm" placeholder="Dose" value={p.dose} onChange={(e) => updateMed(i, "dose", e.target.value)} />
-                    <select className="border rounded px-2 py-1 text-sm" value={p.frequency} onChange={(e) => updateMed(i, "frequency", e.target.value)}>
-                      <option>once daily</option>
-                      <option>twice daily</option>
-                      <option>three times daily</option>
-                      <option>every 8 hours</option>
-                    </select>
-                    <input type="number" className="border rounded px-2 py-1 text-sm" placeholder="Days" value={p.days} onChange={(e) => updateMed(i, "days", e.target.value)} />
-                  </div>
-                ))}
-                <button onClick={addMed} className="text-xs text-brand-600">+ Add medication</button>
-                <div className="flex gap-2">
-                  <button disabled={submitting} onClick={() => submitVisit(a.id)} className="bg-brand-600 text-white rounded px-4 py-2 text-sm font-medium">
-                    {submitting ? "Submitting..." : "Complete Visit"}
-                  </button>
-                  <button onClick={() => setActiveId(null)} className="text-sm text-slate-500">Cancel</button>
+                {/* AI-Assessed Urgency Filter Pills */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wider mr-1 hidden sm:inline">
+                    AI-Assessed Urgency:
+                  </span>
+                  {["ALL", "HIGH", "MEDIUM", "LOW"].map((level) => (
+                    <button
+                      key={level}
+                      type="button"
+                      onClick={() => setUrgencyFilter(level)}
+                      className={`px-3 py-1 rounded-xl text-[11px] font-bold tracking-wide transition-all ${
+                        urgencyFilter === level
+                          ? level === "HIGH"
+                            ? "bg-red-600 text-white shadow-xs"
+                            : level === "MEDIUM"
+                            ? "bg-amber-600 text-white shadow-xs"
+                            : level === "LOW"
+                            ? "bg-emerald-600 text-white shadow-xs"
+                            : "vitalis-btn-primary text-white shadow-xs"
+                          : "bg-white/60 text-slate-700 hover:bg-white/90 border border-white/80"
+                      }`}
+                    >
+                      {level}
+                    </button>
+                  ))}
                 </div>
               </div>
-            )}
+            </div>
+
+            {/* Patient Cards List */}
+            <div className="space-y-4">
+              {loading ? (
+                // Loading Skeletons
+                <div className="space-y-4">
+                  {[1, 2, 3].map((i) => (
+                    <div
+                      key={i}
+                      className="vitalis-glass-card rounded-2xl p-6 animate-pulse space-y-4 shadow-sm"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-3">
+                          <div className="w-11 h-11 rounded-2xl bg-teal-500/10"></div>
+                          <div className="space-y-2">
+                            <div className="h-4 w-32 bg-slate-200/60 rounded"></div>
+                            <div className="h-3 w-24 bg-slate-200/40 rounded"></div>
+                          </div>
+                        </div>
+                        <div className="h-6 w-24 bg-slate-200/60 rounded-full"></div>
+                      </div>
+                      <div className="h-16 bg-white/40 rounded-xl"></div>
+                    </div>
+                  ))}
+                </div>
+              ) : filteredAppointments.length > 0 ? (
+                filteredAppointments.map((appt) => (
+                  <DoctorAppointmentCard
+                    key={appt.id}
+                    appointment={appt}
+                    onStartConsultation={handleStartConsultation}
+                    onViewCompletedVisit={setCompletedViewAppt}
+                    onReschedule={startReschedule}
+                    onCancel={startCancel}
+                  />
+                ))
+              ) : (
+                // Rich Empty State
+                <div className="vitalis-glass-card rounded-3xl p-10 text-center space-y-3 shadow-sm">
+                  <div className="w-16 h-16 rounded-2xl bg-teal-500/10 text-teal-800 border border-teal-500/20 mx-auto flex items-center justify-center shadow-xs">
+                    <span className="material-symbols-outlined text-[32px]">
+                      {activeTab === "completed"
+                        ? "task_alt"
+                        : activeTab === "cancelled"
+                        ? "event_busy"
+                        : "event_available"}
+                    </span>
+                  </div>
+                  <h3 className="font-manrope font-bold text-base text-slate-900">
+                    {searchQuery || urgencyFilter !== "ALL"
+                      ? "No matching appointments found"
+                      : activeTab === "today"
+                      ? "No consultations scheduled for today"
+                      : activeTab === "completed"
+                      ? "No completed consultation records yet"
+                      : activeTab === "cancelled"
+                      ? "No cancelled appointments"
+                      : "No active patients in queue"}
+                  </h3>
+                  <p className="font-sans text-xs text-slate-600 max-w-sm mx-auto leading-relaxed font-medium">
+                    {searchQuery || urgencyFilter !== "ALL"
+                      ? "Try adjusting your search criteria or resetting urgency filters."
+                      : "Upcoming confirmed patient appointments will appear here with pre-visit intake information."}
+                  </p>
+                  {(searchQuery || urgencyFilter !== "ALL") && (
+                    <button
+                      onClick={() => {
+                        setSearchQuery("");
+                        setUrgencyFilter("ALL");
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-teal-800 hover:underline mt-2"
+                    >
+                      <span>Clear All Filters</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
-        ))}
-        {appointments.length === 0 && <p className="text-slate-500">No appointments yet.</p>}
-      </div>
+
+          {/* Right Clinical Sidebar Column (4 cols) */}
+          <div className="lg:col-span-4 space-y-6">
+            {/* Practice Schedule & Weekly Hours Card */}
+            <DoctorScheduleCard
+              doctorProfile={doctorProfile}
+              loading={loading}
+              onEditSchedule={() => setEditingSchedule(true)}
+            />
+
+            {/* Quick Clinical Guidance & Protocol Card */}
+            <div className="vitalis-glass-card rounded-2xl p-5 space-y-4 shadow-sm">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-teal-500/15 text-teal-800 border border-teal-500/25 flex items-center justify-center shadow-xs">
+                  <span className="material-symbols-outlined text-[20px]">verified_user</span>
+                </div>
+                <h3 className="font-manrope font-bold text-sm text-slate-900">
+                  Clinical Protocol Reminders
+                </h3>
+              </div>
+
+              <ul className="space-y-2.5 text-xs text-slate-700 leading-relaxed font-medium">
+                <li className="flex items-start gap-2">
+                  <span className="material-symbols-outlined text-[16px] text-teal-600 shrink-0 mt-0.5">
+                    check
+                  </span>
+                  <span>Review AI pre-visit chief complaint before entering consultation.</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="material-symbols-outlined text-[16px] text-teal-600 shrink-0 mt-0.5">
+                    check
+                  </span>
+                  <span>Ensure all dosage and duration values are specified for automated reminders.</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="material-symbols-outlined text-[16px] text-teal-600 shrink-0 mt-0.5">
+                    check
+                  </span>
+                  <span>Google Calendar synchronizes automatically upon confirmation and completion.</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      {/* Active Consultation & Prescription Modal */}
+      {consultingAppt && (
+        <DoctorConsultationModal
+          appointment={consultingAppt}
+          submitting={submittingVisit}
+          error={consultationError}
+          onSubmit={handleSubmitVisit}
+          onClose={() => !submittingVisit && setConsultingAppt(null)}
+        />
+      )}
+
+      {/* Completed Visit Summary & Chart Review Modal */}
+      {completedViewAppt && (
+        <DoctorCompletedVisitModal
+          appointment={completedViewAppt}
+          onClose={() => setCompletedViewAppt(null)}
+        />
+      )}
+
+      {/* Edit Practice Schedule Modal */}
+      {editingSchedule && (
+        <DoctorEditScheduleModal
+          doctorProfile={doctorProfile}
+          onSaved={handleScheduleSaved}
+          onClose={() => setEditingSchedule(false)}
+        />
+      )}
+
+      {/* Doctor Reschedule Modal */}
+      {reschedulingAppt && (
+        <DoctorRescheduleModal
+          appointment={reschedulingAppt}
+          rescheduleDate={rescheduleDate}
+          onDateChange={(newDate) => {
+            setRescheduleDate(newDate);
+            fetchSlotsForDate(reschedulingAppt.doctorId, newDate);
+          }}
+          availableSlots={availableSlots}
+          selectedSlot={selectedSlot}
+          onSelectSlot={setSelectedSlot}
+          loadingSlots={loadingSlots}
+          rescheduleError={rescheduleError}
+          rescheduleSuccess={rescheduleSuccess}
+          rescheduling={rescheduling}
+          onConfirm={confirmReschedule}
+          onClose={() => !rescheduling && setReschedulingAppt(null)}
+        />
+      )}
+
+      {/* Doctor Cancel Modal */}
+      {cancellingAppt && (
+        <DoctorCancelModal
+          appointment={cancellingAppt}
+          cancelling={cancelling}
+          cancelError={cancelError}
+          onConfirmCancel={confirmCancel}
+          onClose={() => !cancelling && setCancellingAppt(null)}
+        />
+      )}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+process.env.NODE_ENV = 'test';
 import 'dotenv/config';
 import prisma from './src/utils/db.js';
 import jwt from 'jsonwebtoken';

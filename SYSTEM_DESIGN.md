@@ -67,7 +67,7 @@ The same job also sends due `MedicationReminder` rows, computed at prescription 
 the frequency string (e.g. "twice daily" → 2 reminders/day for N days) into individual scheduled
 reminder rows.
 
-**LLM failure handling** follows the same philosophy: `services/llm.js` wraps every Claude API
+**LLM failure handling** follows the same philosophy: `services/llm.js` wraps every Gemini API
 call in a try/catch and returns a structured fallback object (with `_aiFailed: true`) instead of
 throwing. Booking and visit-completion flows never fail because the LLM is down — the patient
 still gets a (less personalized) summary, and the frontend surfaces a small notice when the

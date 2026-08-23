@@ -1,3 +1,4 @@
+process.env.NODE_ENV = 'test';
 import 'dotenv/config';
 import prisma from './src/utils/db.js';
 import jwt from 'jsonwebtoken';
@@ -370,7 +371,7 @@ async function runPhase2Tests() {
     assert(normalizeUrgency(123) === 'MEDIUM', 'number must fall back to MEDIUM');
 
     // 6d. Malformed & API failure fallback behavior in generatePreVisitSummary
-    console.log('Testing generatePreVisitSummary fallback behavior when Anthropic API key is absent/mocked...');
+    console.log('Testing generatePreVisitSummary fallback behavior when Gemini API key is absent/mocked...');
     const summary = await generatePreVisitSummary('Persistent fever and chest tightness');
     console.log('Pre-visit summary result:', summary);
     assert(['LOW', 'MEDIUM', 'HIGH'].includes(summary.urgency), 'Pre-visit urgency must be LOW, MEDIUM, or HIGH');

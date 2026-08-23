@@ -1,124 +1,121 @@
-// ---------------------------------------------------------------------------
-// Healthcare Appointment & Follow-up Manager — Database Schema
-// SQLite by default (zero-config for grading). To use Postgres in prod:
-//   1. set provider = "postgresql" below
-//   2. set DATABASE_URL="postgresql://..." in .env
-// ---------------------------------------------------------------------------
-
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
-// Note: SQLite does not support native enums, so fields use String with documented allowed values.
-// In Postgres, these can be mapped to native enums.
-
 model User {
-  id           String   @id @default(uuid())
-  name         String
-  email        String   @unique
-  passwordHash String
-  role         String   // PATIENT | DOCTOR | ADMIN
-  createdAt    DateTime @default(now())
-
-  doctorProfile      DoctorProfile? @relation
-  patientAppointments Appointment[] @relation("PatientAppointments")
-  googleTokens       GoogleToken?
+  id                    String                   @id @default(uuid())
+  name                  String
+  email                 String                   @unique
+  passwordHash          String
+  role                  String
+  isEmailVerified       Boolean                  @default(false)
+  createdAt             DateTime                 @default(now())
+  patientAppointments   Appointment[]            @relation("PatientAppointments")
+  auditLogs             AuditLog[]
+  reviewedLeaveRequests DoctorLeaveRequest[]     @relation("ReviewedDoctorLeaveRequests")
+  doctorProfile         DoctorProfile?
+  verificationTokens    EmailVerificationToken[]
+  googleTokens          GoogleToken?
+  notifications         Notification[]
 }
 
 model DoctorProfile {
-  id             String   @id @default(uuid())
-  userId         String   @unique
-  user           User     @relation(fields: [userId], references: [id])
-  specialization String
-  slotDurationMin Int     @default(30)
-  workingHours   String   // JSON string: {"mon":["09:00","17:00"], ...}
-  createdAt      DateTime @default(now())
-
-  leaves       DoctorLeave[]
-  appointments Appointment[] @relation("DoctorAppointments")
+  id              String               @id @default(uuid())
+  userId          String               @unique
+  specialization  String
+  slotDurationMin Int                  @default(30)
+  workingHours    String
+  createdAt       DateTime             @default(now())
+  appointments    Appointment[]        @relation("DoctorAppointments")
+  leaves          DoctorLeave[]
+  leaveRequests   DoctorLeaveRequest[]
+  user            User                 @relation(fields: [userId], references: [id])
 }
 
 model DoctorLeave {
-  id        String   @id @default(uuid())
+  id        String        @id @default(uuid())
   doctorId  String
-  doctor    DoctorProfile @relation(fields: [doctorId], references: [id])
-  date      String   // YYYY-MM-DD
+  date      String
   reason    String?
-  createdAt DateTime @default(now())
+  createdAt DateTime      @default(now())
+  doctor    DoctorProfile @relation(fields: [doctorId], references: [id])
 
   @@unique([doctorId, date])
 }
 
-// Represents a bookable slot. A slot is either HELD (temp lock while patient
-// fills the form) or BOOKED. The unique constraint on (doctorId, slotStart)
-// is what actually prevents double-booking at the DB level — two concurrent
-// requests racing for the same slot will have one fail on unique violation.
+model DoctorLeaveRequest {
+  id           String        @id @default(uuid())
+  doctorId     String
+  date         String
+  reason       String?
+  status       String        @default("REQUESTED")
+  reviewedAt   DateTime?
+  reviewedById String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  doctor       DoctorProfile @relation(fields: [doctorId], references: [id])
+  reviewedBy   User?         @relation("ReviewedDoctorLeaveRequests", fields: [reviewedById], references: [id])
+
+  @@index([doctorId, status])
+  @@index([date])
+}
+
 model Appointment {
-  id          String   @id @default(uuid())
-
-  doctorId    String
-  doctor      DoctorProfile @relation("DoctorAppointments", fields: [doctorId], references: [id])
-
-  patientId   String
-  patient     User     @relation("PatientAppointments", fields: [patientId], references: [id])
-
-  slotStart   DateTime
-  slotEnd     DateTime
-  status      String   @default("HELD") // HELD | BOOKED | CANCELLED | CANCELLED_BY_LEAVE | COMPLETED
-  holdExpiresAt DateTime?       // only set while status = HELD
-
-  // Pre-visit
-  symptomText     String?
-  preVisitSummary String?   // JSON: {urgency, chiefComplaint, questions:[...]}
-  urgency         String?   // LOW | MEDIUM | HIGH
-
-  // Post-visit
-  clinicalNotes    String?
-  prescription     String?   // JSON: [{drug, dose, frequency, days}]
-  postVisitSummary String?
-
-  // Calendar
+  id                     String               @id @default(uuid())
+  doctorId               String
+  patientId              String
+  slotStart              DateTime
+  slotEnd                DateTime
+  status                 String               @default("HELD")
+  holdExpiresAt          DateTime?
+  symptomText            String?
+  preVisitSummary        String?
+  urgency                String?
+  clinicalNotes          String?
+  prescription           String?
+  postVisitSummary       String?
   patientCalendarEventId String?
   doctorCalendarEventId  String?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  medicationReminders MedicationReminder[]
-  emailLogs           EmailLog[]
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+  doctor                 DoctorProfile        @relation("DoctorAppointments", fields: [doctorId], references: [id])
+  patient                User                 @relation("PatientAppointments", fields: [patientId], references: [id])
+  emailLogs              EmailLog[]
+  medicationReminders    MedicationReminder[]
 
   @@unique([doctorId, slotStart])
 }
 
 model MedicationReminder {
-  id            String   @id @default(uuid())
+  id            String      @id @default(uuid())
   appointmentId String
-  appointment   Appointment @relation(fields: [appointmentId], references: [id])
   drugName      String
   dose          String
   scheduledAt   DateTime
-  sent          Boolean  @default(false)
-  createdAt     DateTime @default(now())
+  sent          Boolean     @default(false)
+  createdAt     DateTime    @default(now())
+  appointment   Appointment @relation(fields: [appointmentId], references: [id])
 }
 
 model EmailLog {
-  id             String   @id @default(uuid())
+  id             String       @id @default(uuid())
   appointmentId  String?
-  appointment    Appointment? @relation(fields: [appointmentId], references: [id])
   toEmail        String
   subject        String?
   body           String?
-  type           String   // BOOKING_CONFIRMATION | REMINDER | CANCELLATION | LEAVE_CANCELLATION | APPOINTMENT_REMINDER
-  status         String   // SENT | FAILED | RETRYING
-  attempts       Int      @default(0)
+  type           String
+  status         String
+  attempts       Int          @default(0)
   lastError      String?
-  idempotencyKey String?  @unique
-  createdAt      DateTime @default(now())
+  idempotencyKey String?      @unique
+  createdAt      DateTime     @default(now())
+  appointment    Appointment? @relation(fields: [appointmentId], references: [id])
 }
 
 model OAuthState {
@@ -132,8 +129,67 @@ model OAuthState {
 model GoogleToken {
   id           String   @id @default(uuid())
   userId       String   @unique
-  user         User     @relation(fields: [userId], references: [id])
   accessToken  String
   refreshToken String
   expiryDate   DateTime
+  user         User     @relation(fields: [userId], references: [id])
+}
+
+model EmailVerificationToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([token])
+  @@index([userId])
+}
+
+model Notification {
+  id                String    @id @default(uuid())
+  recipientId       String
+  type              String
+  title             String
+  message           String
+  relatedEntityId   String?
+  relatedEntityType String?
+  actionUrl         String?
+  isRead            Boolean   @default(false)
+  readAt            DateTime?
+  idempotencyKey    String?   @unique
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  recipient         User      @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, createdAt])
+  @@index([recipientId, isRead])
+  @@index([relatedEntityId, relatedEntityType])
+}
+
+model AuditLog {
+  id           String   @id @default(uuid())
+  actorId      String?
+  actorRole    String
+  action       String
+  category     String
+  resourceType String?
+  resourceId   String?
+  targetUserId String?
+  success      Boolean  @default(true)
+  metadata     String?
+  ipAddress    String?
+  userAgent    String?
+  createdAt    DateTime @default(now())
+  actor        User?    @relation(fields: [actorId], references: [id])
+
+  @@index([actorId, createdAt])
+  @@index([category, createdAt])
+  @@index([action, createdAt])
+  @@index([resourceType, resourceId])
+  @@index([targetUserId, createdAt])
+  @@index([success, createdAt])
+  @@index([createdAt])
 }

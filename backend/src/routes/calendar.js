@@ -1,9 +1,18 @@
 import { Router } from "express";
 import prisma from "../utils/db.js";
 import { requireAuth } from "../middleware/auth.js";
-import { getAuthUrl, handleOAuthCallback, createOAuthState, verifyOAuthState } from "../services/calendar.js";
+import {
+  getAuthUrl,
+  handleOAuthCallback,
+  createOAuthState,
+  verifyOAuthState,
+  handleGoogleAuthLogin,
+} from "../services/calendar.js";
+import { signToken, publicUser } from "./auth.js";
+import { recordAuthEvent, AuditAction } from "../services/audit.js";
 
 const router = Router();
+const FRONTEND_URL = process.env.FRONTEND_URL || "http://localhost:5173";
 
 // Returns the Google consent URL with a one-time server-side state token
 router.get("/oauth/url", requireAuth, async (req, res) => {
@@ -29,6 +38,37 @@ router.get("/oauth/callback", async (req, res) => {
     return res.status(400).send("<h3>Invalid or expired OAuth state. Please try connecting your calendar again.</h3>");
   }
 
+  // Case 1: Google Sign-In / Login
+  if (userId === "AUTH_LOGIN") {
+    try {
+      const user = await handleGoogleAuthLogin(code, req);
+
+      await recordAuthEvent({
+        req,
+        action: AuditAction.GOOGLE_LOGIN_SUCCESS,
+        actorId: user.id,
+        actorRole: user.role,
+        success: true,
+        metadata: { email: user.email, authProvider: "GOOGLE" },
+      });
+
+      // Generate single-use 60-second exchange code for secure frontend handoff (zero tokens in URL)
+      const exchangeCode = await createOAuthState(`EXCHANGE:${user.id}`, 60 * 1000);
+      return res.redirect(`${FRONTEND_URL}/login?exchangeCode=${encodeURIComponent(exchangeCode)}`);
+    } catch (err) {
+      console.error("[auth] Google sign-in callback failed:", err.message);
+      await recordAuthEvent({
+        req,
+        action: AuditAction.GOOGLE_LOGIN_FAILURE,
+        actorRole: "ANONYMOUS",
+        success: false,
+        metadata: { reason: "GOOGLE_OAUTH_FAILED" },
+      });
+      return res.redirect(`${FRONTEND_URL}/login?error=${encodeURIComponent("Google authentication failed. Please try again or use standard login.")}`);
+    }
+  }
+
+  // Case 2: Google Calendar Linking for Authenticated User
   try {
     await handleOAuthCallback(code, userId);
     res.send("<h3>Google Calendar connected successfully! You can close this tab and return to the clinic portal.</h3>");
