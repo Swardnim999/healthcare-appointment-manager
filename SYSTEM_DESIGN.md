@@ -7,7 +7,7 @@ The core guarantee is a **database-level unique constraint** on `(doctorId, slot
 application logic — checking "is this slot free?" and then inserting are two separate operations,
 and under concurrency two requests can both pass the check before either inserts (a classic
 check-then-act race condition). By instead attempting the `INSERT` directly and letting the
-database reject a duplicate with a unique-constraint violation (Postgres/SQLite error `P2002` in
+database reject a duplicate with a unique-constraint violation (PostgreSQL error `P2002` in
 Prisma), correctness is enforced atomically regardless of how many requests arrive at the exact
 same millisecond.
 
