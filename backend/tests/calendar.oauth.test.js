@@ -1,6 +1,6 @@
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer, getTestFixtures, resetDatabase } from './helpers.js';
+import { startTestServer, getTestFixtures, resetDatabase, getFutureClinicDateStr } from './helpers.js';
 import prisma from '../src/utils/db.js';
 import { getDoctorScheduleSlots } from '../src/routes/doctors.js';
 import {
@@ -50,7 +50,7 @@ describe('Phase 4: Google Calendar & OAuth Tests', () => {
       },
     });
 
-    const slots = getDoctorScheduleSlots(fixtures.doctor, '2026-11-30');
+    const slots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
     const slot1 = slots[0];
     const slot2 = slots[1];
 
@@ -109,7 +109,7 @@ describe('Phase 4: Google Calendar & OAuth Tests', () => {
       },
     });
 
-    const slots = getDoctorScheduleSlots(fixtures.doctor, '2026-11-30');
+    const slots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
     const slot1 = slots[2];
 
     const holdRes = await fetch(`${baseUrl}/appointments/hold`, {

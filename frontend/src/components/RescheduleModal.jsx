@@ -1,5 +1,10 @@
 import { useEffect } from "react";
-import { formatDoctorName } from "../utils/formatters";
+import {
+  CLINIC_TIMEZONE_LABEL,
+  formatClinicDateTime,
+  formatClinicTime,
+  formatDoctorName,
+} from "../utils/formatters";
 
 export default function RescheduleModal({
   appointment,
@@ -18,7 +23,7 @@ export default function RescheduleModal({
   if (!appointment) return null;
 
   const doctorName = formatDoctorName(appointment.doctor?.user?.name);
-  const currentFormattedTime = new Date(appointment.slotStart).toLocaleString("en-US", {
+  const currentFormattedTime = formatClinicDateTime(appointment.slotStart, {
     dateStyle: "medium",
     timeStyle: "short",
   });
@@ -71,7 +76,7 @@ export default function RescheduleModal({
         <div className="bg-white/60 backdrop-blur-md p-3.5 rounded-xl border border-white/90 text-xs text-slate-700 flex items-center gap-2 shadow-xs font-medium">
           <span className="material-symbols-outlined text-sky-600 text-[18px]">schedule</span>
           <span>
-            Current: <strong className="text-slate-900">{currentFormattedTime}</strong>
+            Current: <strong className="text-slate-900">{currentFormattedTime} ({CLINIC_TIMEZONE_LABEL})</strong>
           </span>
         </div>
 
@@ -106,7 +111,7 @@ export default function RescheduleModal({
         {/* Available Slots */}
         <div>
           <label className="block font-manrope font-bold text-xs text-slate-800 uppercase tracking-wider mb-1.5">
-            Select Available Slot
+            Select Available Slot ({CLINIC_TIMEZONE_LABEL})
           </label>
 
           {loadingSlots && (
@@ -125,9 +130,8 @@ export default function RescheduleModal({
           {!loadingSlots && availableSlots.length > 0 && (
             <div className="grid grid-cols-3 gap-2 max-h-48 overflow-y-auto p-1">
               {availableSlots.map((slot) => {
-                const slotDate = new Date(slot);
                 const isSelected = selectedSlot === slot;
-                const formattedTime = slotDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+                const formattedTime = formatClinicTime(slot, { hour: "2-digit", minute: "2-digit" });
 
                 return (
                   <button

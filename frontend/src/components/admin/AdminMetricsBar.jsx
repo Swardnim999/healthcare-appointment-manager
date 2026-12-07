@@ -19,7 +19,10 @@ export default function AdminMetricsBar({ analytics, loading }) {
   const totalPatients = analytics?.totalPatients || 0;
   const totalDoctors = analytics?.totalDoctors || 0;
   const totalAppointments = analytics?.totalAppointments || 0;
-  const bookedCount = analytics?.bookedCount || 0;
+  const activeQueueCount = analytics?.activeQueueCount ?? analytics?.bookedCount ?? 0;
+  const upcomingCount = analytics?.upcomingCount ?? activeQueueCount;
+  const ongoingCount = analytics?.ongoingCount || 0;
+  const overdueCount = analytics?.overdueCount || 0;
   const completedCount = analytics?.completedCount || 0;
   const cancelledCount = analytics?.cancelledCount || 0;
 
@@ -47,8 +50,11 @@ export default function AdminMetricsBar({ analytics, loading }) {
     },
     {
       label: "Active Queue",
-      value: bookedCount,
-      subtext: "Confirmed upcoming",
+      value: activeQueueCount,
+      subtext:
+        overdueCount > 0
+          ? `${upcomingCount} upcoming · ${overdueCount} overdue`
+          : `${upcomingCount} upcoming · ${ongoingCount} ongoing`,
       icon: "pending_actions",
       bgClass: "bg-amber-500/15 text-amber-950 border-amber-500/25",
     },

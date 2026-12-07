@@ -1,5 +1,12 @@
 import { useEffect } from "react";
-import { formatDoctorName, getDoctorInitials } from "../../utils/formatters";
+import {
+  CLINIC_TIMEZONE_LABEL,
+  formatClinicDate,
+  formatClinicTime,
+  formatDoctorName,
+  getDoctorInitials,
+} from "../../utils/formatters";
+import { getAiUrgencyInfo, isAiSummaryFallback } from "../../utils/clinicalHelpers";
 
 export default function AdminViewAppointmentModal({ appointment, onClose }) {
   useEffect(() => {
@@ -34,18 +41,13 @@ export default function AdminViewAppointmentModal({ appointment, onClose }) {
     doctorCalendarEventId,
   } = appointment;
 
-  const startDate = new Date(slotStart);
-  const formattedDate = startDate.toLocaleDateString("en-US", {
+  const formattedDate = formatClinicDate(slotStart, {
     weekday: "long",
     month: "long",
     day: "numeric",
     year: "numeric",
   });
-  const formattedTime = startDate.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
+  const formattedTime = `${formatClinicTime(slotStart)} (${CLINIC_TIMEZONE_LABEL})`;
 
   const patientInitials = patient?.name
     ? patient.name
@@ -59,13 +61,7 @@ export default function AdminViewAppointmentModal({ appointment, onClose }) {
   const doctorName = formatDoctorName(doctor?.user?.name || "Doctor");
   const specialization = doctor?.specialization || "General Medicine";
 
-  const urgencyLevel = (urgency || preVisitSummary?.urgency || "LOW").toUpperCase();
-  const urgencyBadgeClass =
-    urgencyLevel === "HIGH"
-      ? "bg-red-500/10 text-red-700 border-red-500/20"
-      : urgencyLevel === "MEDIUM"
-      ? "bg-amber-500/10 text-amber-800 border-amber-500/20"
-      : "bg-emerald-500/10 text-emerald-700 border-emerald-500/20";
+  const urgencyInfo = getAiUrgencyInfo(appointment);
 
   const prescriptionsList = Array.isArray(prescription) ? prescription : [];
 
@@ -171,14 +167,16 @@ export default function AdminViewAppointmentModal({ appointment, onClose }) {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200/60">
               <h3 className="font-manrope font-bold text-sm sm:text-base text-slate-900 flex items-center gap-2">
                 <span className="material-symbols-outlined text-[18px] text-teal-700">psychology</span>
-                Patient Intake & AI Pre-Visit Assessment
+                Patient Intake & Clinical Triage
               </h3>
 
               <span
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border self-start sm:self-auto shadow-xs ${urgencyBadgeClass}`}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border self-start sm:self-auto shadow-xs ${urgencyInfo.badgeClass}`}
               >
-                <span className="material-symbols-outlined text-[14px]">bolt</span>
-                <span>AI-Assessed Urgency: {urgencyLevel}</span>
+                <span className="material-symbols-outlined text-[14px]">
+                  {urgencyInfo.isAssessed ? "bolt" : "pending"}
+                </span>
+                <span>{urgencyInfo.fullLabel}</span>
               </span>
             </div>
 
@@ -208,20 +206,32 @@ export default function AdminViewAppointmentModal({ appointment, onClose }) {
                 </div>
               )}
 
-              {preVisitSummary?.questions && Array.isArray(preVisitSummary.questions) && (
-                <div>
-                  <span className="font-bold text-slate-800 block mb-1">Suggested Follow-Up Questions:</span>
-                  <ul className="list-disc list-inside space-y-1 text-slate-600 pl-1">
-                    {preVisitSummary.questions.map((q, idx) => (
-                      <li key={idx}>{q}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              {(() => {
+                const intakeQuestions = preVisitSummary?.suggestedQuestions || preVisitSummary?.questions;
+                const isFallbackIntake = isAiSummaryFallback(preVisitSummary) || !urgencyInfo.isAssessed;
+                return (
+                  <>
+                    {Array.isArray(intakeQuestions) && intakeQuestions.length > 0 && (
+                      <div>
+                        <span className="font-bold text-slate-800 block mb-1">
+                          {isFallbackIntake ? "Standard Intake Questions (AI Unavailable):" : "Suggested Follow-Up Questions:"}
+                        </span>
+                        <ul className="list-disc list-inside space-y-1 text-slate-600 pl-1">
+                          {intakeQuestions.map((q, idx) => (
+                            <li key={idx}>{q}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
 
-              <p className="text-[11px] text-slate-500 italic pt-1">
-                Note: AI pre-visit analysis is generated from patient-provided symptoms to assist clinical workflow and is not a medical diagnosis.
-              </p>
+                    <p className="text-[11px] text-slate-500 italic pt-1">
+                      {isFallbackIntake
+                        ? "AI assessment unavailable — clinician review required. Standard intake details were recorded from patient symptoms."
+                        : "Note: AI pre-visit analysis is generated from patient-provided symptoms to assist clinical workflow and is not a medical diagnosis."}
+                    </p>
+                  </>
+                );
+              })()}
             </div>
           </div>
 
@@ -244,7 +254,11 @@ export default function AdminViewAppointmentModal({ appointment, onClose }) {
 
               {postVisitSummary && (
                 <div className="text-xs space-y-1">
-                  <span className="font-bold text-slate-800 block">Patient Visit Summary (AI-Generated):</span>
+                  <span className="font-bold text-slate-800 block">
+                    {isAiSummaryFallback(postVisitSummary)
+                      ? "Patient Care Note (Standard Fallback — AI Summary Unavailable):"
+                      : "Patient Visit Summary (AI-Generated):"}
+                  </span>
                   <div className="p-3.5 bg-teal-500/10 rounded-xl border border-teal-500/20 text-slate-800 leading-relaxed shadow-xs font-medium">
                     {typeof postVisitSummary === "string" ? postVisitSummary : postVisitSummary.summary || JSON.stringify(postVisitSummary)}
                   </div>

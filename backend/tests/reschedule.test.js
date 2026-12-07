@@ -1,6 +1,6 @@
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer, getTestFixtures, resetDatabase } from './helpers.js';
+import { startTestServer, getTestFixtures, resetDatabase, getFutureClinicDateStr } from './helpers.js';
 import prisma from '../src/utils/db.js';
 import { getDoctorScheduleSlots } from '../src/routes/doctors.js';
 import { setCalendarClientMock } from '../src/services/calendar.js';
@@ -28,7 +28,7 @@ describe('Phase 4: Rescheduling Tests', () => {
   });
 
   it('allows authorized patient, doctor, and admin to reschedule', async () => {
-    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, '2026-11-16');
+    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
     const slotA = mondaySlots[0];
     const slotB = mondaySlots[1];
     const slotC = mondaySlots[2];
@@ -74,7 +74,8 @@ describe('Phase 4: Rescheduling Tests', () => {
   });
 
   it('rejects invalid timestamps, off-hours, non-working days, and doctor leave (400 / 409)', async () => {
-    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, '2026-11-16');
+    const mondayDate = getFutureClinicDateStr(1, 7);
+    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, mondayDate);
     const slotA = mondaySlots[0];
 
     const appt = await prisma.appointment.create({
@@ -96,8 +97,9 @@ describe('Phase 4: Rescheduling Tests', () => {
     });
     assert.equal(resArbitrary.status, 400);
 
-    // Non-working day (Sunday 2026-11-15) -> 400
-    const sundayTime = '2026-11-15T09:00:00.000Z';
+    // Non-working day (future Sunday) -> 400
+    const sundayDate = getFutureClinicDateStr(0, 7);
+    const sundayTime = `${sundayDate}T09:00:00.000Z`;
     const resSunday = await fetch(`${baseUrl}/appointments/${appt.id}/reschedule`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fixtures.patient1.token}` },
@@ -106,9 +108,10 @@ describe('Phase 4: Rescheduling Tests', () => {
     assert.equal(resSunday.status, 400);
 
     // Doctor leave date -> 409
-    const tuesdaySlots = getDoctorScheduleSlots(fixtures.doctor, '2026-11-17');
+    const tuesdayDate = getFutureClinicDateStr(2, 7);
+    const tuesdaySlots = getDoctorScheduleSlots(fixtures.doctor, tuesdayDate);
     await prisma.doctorLeave.create({
-      data: { doctorId: fixtures.doctor.id, date: '2026-11-17', reason: 'Personal leave' },
+      data: { doctorId: fixtures.doctor.id, date: tuesdayDate, reason: 'Personal leave' },
     });
     const resLeave = await fetch(`${baseUrl}/appointments/${appt.id}/reschedule`, {
       method: 'POST',
@@ -119,7 +122,7 @@ describe('Phase 4: Rescheduling Tests', () => {
   });
 
   it('releases previous slot and protects new slot against double-booking', async () => {
-    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, '2026-11-16');
+    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
     const slotA = mondaySlots[0];
     const slotB = mondaySlots[1];
 
@@ -159,7 +162,7 @@ describe('Phase 4: Rescheduling Tests', () => {
   });
 
   it('maintains non-blocking error semantics when Google Calendar API fails during reschedule', async () => {
-    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, '2026-11-16');
+    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
     const slotA = mondaySlots[0];
     const slotB = mondaySlots[1];
 

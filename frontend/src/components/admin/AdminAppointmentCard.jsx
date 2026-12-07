@@ -1,4 +1,11 @@
-import { formatDoctorName, getDoctorInitials } from "../../utils/formatters";
+import {
+  CLINIC_TIMEZONE_LABEL,
+  formatClinicDate,
+  formatClinicTime,
+  formatDoctorName,
+  getDoctorInitials,
+} from "../../utils/formatters";
+import { getAiUrgencyInfo, classifyAppointmentTemporal } from "../../utils/clinicalHelpers";
 
 export default function AdminAppointmentCard({
   appointment,
@@ -23,18 +30,8 @@ export default function AdminAppointmentCard({
     prescription,
   } = appointment;
 
-  const startDate = new Date(slotStart);
-  const formattedDate = startDate.toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  const formattedTime = startDate.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
+  const formattedDate = formatClinicDate(slotStart);
+  const formattedTime = `${formatClinicTime(slotStart)} (${CLINIC_TIMEZONE_LABEL})`;
 
   const patientInitials = patient?.name
     ? patient.name
@@ -49,22 +46,29 @@ export default function AdminAppointmentCard({
   const doctorInitials = getDoctorInitials(doctor?.user?.name || "Doctor");
   const specialization = doctor?.specialization || "General Medicine";
 
-  // Urgency badge styling
-  const urgencyLevel = (urgency || preVisitSummary?.urgency || "LOW").toUpperCase();
-  const urgencyBadgeClass =
-    urgencyLevel === "HIGH"
-      ? "bg-red-500/15 text-red-900 border-red-500/25"
-      : urgencyLevel === "MEDIUM"
-      ? "bg-amber-500/15 text-amber-950 border-amber-500/25"
-      : "bg-emerald-500/15 text-emerald-900 border-emerald-500/25";
+  // Honest AI urgency classification (never invents fallback LOW/MEDIUM)
+  const urgencyInfo = getAiUrgencyInfo(appointment);
 
-  // Status badge styling
+  // Status badge styling (distinguishes Upcoming vs Ongoing vs Overdue BOOKED visits)
+  const temporalState = classifyAppointmentTemporal(appointment);
   let statusBadge = {
-    label: "Confirmed",
+    label: "Upcoming",
     bgClass: "bg-sky-500/15 text-sky-900 border-sky-500/25",
     icon: "event_available",
   };
-  if (status === "COMPLETED") {
+  if (temporalState === "ONGOING") {
+    statusBadge = {
+      label: "Ongoing",
+      bgClass: "bg-teal-500/15 text-teal-900 border-teal-500/25",
+      icon: "play_circle",
+    };
+  } else if (temporalState === "OVERDUE") {
+    statusBadge = {
+      label: "Overdue (Uncompleted)",
+      bgClass: "bg-amber-500/15 text-amber-900 border-amber-500/25",
+      icon: "schedule",
+    };
+  } else if (status === "COMPLETED") {
     statusBadge = {
       label: "Completed",
       bgClass: "bg-emerald-500/15 text-emerald-900 border-emerald-500/25",
@@ -146,10 +150,13 @@ export default function AdminAppointmentCard({
 
           <div className="shrink-0">
             <span
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border shadow-xs ${urgencyBadgeClass}`}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border shadow-xs ${urgencyInfo.badgeClass}`}
+              title={urgencyInfo.fullLabel}
             >
-              <span className="material-symbols-outlined text-[14px]">bolt</span>
-              <span>AI-Assessed: {urgencyLevel}</span>
+              <span className="material-symbols-outlined text-[14px]">
+                {urgencyInfo.isAssessed ? "bolt" : "pending"}
+              </span>
+              <span>{urgencyInfo.shortLabel}</span>
             </span>
           </div>
         </div>

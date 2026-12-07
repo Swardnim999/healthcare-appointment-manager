@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
+import { formatClinicDate } from "../utils/formatters";
 
 function formatRelativeTime(dateString) {
   if (!dateString) return "";
@@ -12,7 +13,7 @@ function formatRelativeTime(dateString) {
   if (diffSec < 3600) return `${Math.max(1, Math.floor(diffSec / 60))}m ago`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
   if (diffSec < 172800) return "Yesterday";
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return formatClinicDate(date, { month: "short", day: "numeric" });
 }
 
 function getNotificationIconConfig(type) {

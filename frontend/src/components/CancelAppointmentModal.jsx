@@ -1,5 +1,10 @@
 import { useEffect } from "react";
-import { formatDoctorName } from "../utils/formatters";
+import {
+  CLINIC_TIMEZONE_LABEL,
+  formatClinicDate,
+  formatClinicTime,
+  formatDoctorName,
+} from "../utils/formatters";
 
 export default function CancelAppointmentModal({
   appointment,
@@ -12,14 +17,11 @@ export default function CancelAppointmentModal({
 
   const doctorName = formatDoctorName(appointment.doctor?.user?.name);
   const specialization = appointment.doctor?.specialization || "Clinical Consultation";
-  const startDate = new Date(appointment.slotStart);
-  const formattedDateTime = startDate.toLocaleString("en-US", {
+  const formattedDateTime = `${formatClinicDate(appointment.slotStart, {
     weekday: "short",
     month: "short",
     day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  })}, ${formatClinicTime(appointment.slotStart)} (${CLINIC_TIMEZONE_LABEL})`;
 
   // Handle Escape key to close modal
   useEffect(() => {

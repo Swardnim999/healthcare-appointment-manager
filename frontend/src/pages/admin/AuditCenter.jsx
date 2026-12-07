@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { api, getUser } from "../../api";
 import AdminHeader from "../../components/admin/AdminHeader.jsx";
+import { formatAuditUtcTimestamp } from "../../utils/formatters";
 
 const CATEGORIES = [
   "ALL",
@@ -84,54 +85,49 @@ export default function AdminAuditCenter() {
     fetchAuditData();
   }, [fetchAuditData]);
 
-  // Format Helpers
+  // Format Helpers — technical audit timestamps stay explicitly labeled in UTC
   function formatTimestamp(isoString) {
-    if (!isoString) return "—";
-    const date = new Date(isoString);
-    return date.toLocaleString("en-US", {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
+    return formatAuditUtcTimestamp(isoString);
   }
 
   function getCategoryBadgeClass(cat) {
     switch (cat) {
       case "SECURITY":
-        return "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/40";
+        return "bg-rose-100 text-rose-950 border-rose-300";
       case "AUTH":
-        return "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800/40";
+        return "bg-indigo-100 text-indigo-950 border-indigo-300";
       case "CLINICAL_RECORD":
       case "CONSULTATION":
-        return "bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800/40";
+        return "bg-teal-100 text-teal-950 border-teal-300";
+      case "PRESCRIPTION":
+      case "MEDICATION":
+        return "bg-cyan-100 text-cyan-950 border-cyan-300";
       case "APPOINTMENT":
-        return "bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800/40";
+        return "bg-sky-100 text-sky-950 border-sky-300";
       case "LEAVE":
-        return "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/40";
+        return "bg-amber-100 text-amber-950 border-amber-300";
       case "ADMIN":
-        return "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800/40";
+        return "bg-purple-100 text-purple-950 border-purple-300";
       case "NOTIFICATION":
-        return "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800/40";
+        return "bg-blue-100 text-blue-950 border-blue-300";
+      case "SYSTEM":
       default:
-        return "bg-surface-container text-on-surface-variant border-outline-variant/30";
+        return "bg-slate-200/80 text-slate-900 border-slate-300";
     }
   }
 
   function getRoleBadgeClass(role) {
     switch (role) {
       case "ADMIN":
-        return "bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300";
+        return "bg-purple-100 text-purple-950 border border-purple-300";
       case "DOCTOR":
-        return "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300";
+        return "bg-blue-100 text-blue-950 border border-blue-300";
       case "PATIENT":
-        return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300";
+        return "bg-emerald-100 text-emerald-950 border border-emerald-300";
       case "SYSTEM":
-        return "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300";
+        return "bg-slate-200 text-slate-900 border border-slate-300";
       default:
-        return "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300";
+        return "bg-slate-100 text-slate-900 border border-slate-300";
     }
   }
 
@@ -156,11 +152,11 @@ export default function AdminAuditCenter() {
               </h1>
               <span className="hidden sm:inline-flex items-center gap-1 px-3 py-1 bg-teal-500/15 text-teal-900 border border-teal-500/25 rounded-full text-[11px] font-bold shadow-xs">
                 <span className="material-symbols-outlined text-[14px]">verified_user</span>
-                <span>Immutable Audit Trail</span>
+                <span>Application Audit Trail</span>
               </span>
             </div>
             <p className="text-xs sm:text-sm text-slate-500 mt-1 font-medium">
-              Append-only cryptographic record of security, authentication, clinical access, and administrative actions.
+              Application-level append-only audit log of security, authentication, clinical access, and administrative actions.
             </p>
           </div>
 
@@ -197,22 +193,22 @@ export default function AdminAuditCenter() {
               <p className="font-manrope text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
                 {stats.totalEvents.toLocaleString()}
               </p>
-              <span className="text-[11px] text-emerald-700 font-bold flex items-center gap-0.5 mt-1">
-                <span className="material-symbols-outlined text-[13px]">check_circle</span>
-                <span>{stats.successfulEvents} verified safe</span>
+              <span className="text-[11px] text-slate-700 font-semibold flex items-center gap-1 mt-1">
+                <span className="material-symbols-outlined text-[13px] text-emerald-700">check_circle</span>
+                <span>{stats.successfulEvents} succeeded · {stats.failedEvents ?? 0} failed/denied</span>
               </span>
             </div>
 
             <div className="p-4 rounded-2xl vitalis-glass-card shadow-xs">
               <div className="flex items-center justify-between text-slate-500 mb-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Security Alerts</span>
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Flagged Security Events</span>
                 <span className="material-symbols-outlined text-[20px] text-red-600">security</span>
               </div>
               <p className="font-manrope text-2xl sm:text-3xl font-extrabold text-red-700 tracking-tight">
-                {stats.securityEvents}
+                {stats.flaggedSecurityEvents ?? stats.securityEvents}
               </p>
               <span className="text-[11px] text-slate-500 font-semibold mt-1 block">
-                {stats.authorizationFailures} auth denials
+                {stats.authorizationFailures} auth denials · {stats.failedLoginAttempts ?? 0} failed logins
               </span>
             </div>
 
@@ -257,7 +253,7 @@ export default function AdminAuditCenter() {
           </div>
         )}
 
-        {/* Security Alert Banner if recent security events */}
+        {/* Security Alert Banner matching Flagged Security Events definition */}
         {stats?.recentSecurityEvents && stats.recentSecurityEvents.length > 0 && (
           <div className="mb-6 p-4 rounded-2xl bg-red-500/15 border border-red-500/25 flex items-start gap-3 shadow-xs font-medium">
             <span className="material-symbols-outlined text-red-600 text-[22px] mt-0.5 shrink-0">
@@ -266,14 +262,14 @@ export default function AdminAuditCenter() {
             <div className="flex-1">
               <div className="flex items-center gap-2">
                 <h4 className="text-sm font-bold text-red-900">
-                  Recent Security Events Flagged
+                  Recent Flagged Security Events
                 </h4>
                 <span className="px-2 py-0.5 bg-red-500/20 text-red-950 rounded-md text-[10px] font-bold">
-                  {stats.recentSecurityEvents.length} Recent
+                  Latest {stats.recentSecurityEvents.length} of {stats.flaggedSecurityEvents ?? stats.securityEvents} Flagged
                 </span>
               </div>
               <p className="text-xs text-red-900 mt-0.5">
-                The compliance monitor intercepted security/authorization exceptions. Inspect specific rows below for actor IPs and forensic metadata.
+                Security-category events, authorization denials, or rate-limit triggers were recorded (excludes routine failed login attempts). Inspect rows below for actor IPs and metadata.
               </p>
             </div>
           </div>
@@ -396,7 +392,7 @@ export default function AdminAuditCenter() {
               <span className="material-symbols-outlined animate-spin text-4xl text-teal-700 mb-3">
                 progress_activity
               </span>
-              <p className="text-sm font-bold text-slate-600">Loading immutable audit logs...</p>
+              <p className="text-sm font-bold text-slate-600">Loading application audit logs...</p>
             </div>
           ) : logs.length === 0 ? (
             <div className="py-16 text-center px-4">
@@ -492,13 +488,13 @@ export default function AdminAuditCenter() {
                       {/* Status */}
                       <td className="py-3 px-3 whitespace-nowrap">
                         {log.success ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-500/15 text-emerald-900 border border-emerald-500/25 rounded-full text-[11px] font-bold shadow-xs">
-                            <span className="material-symbols-outlined text-[13px] text-emerald-700">check_circle</span>
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-100 text-emerald-950 border border-emerald-300 rounded-full text-[11px] font-bold shadow-xs">
+                            <span className="material-symbols-outlined text-[13px] text-emerald-800">check_circle</span>
                             <span>Success</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-red-500/15 text-red-900 border border-red-500/25 rounded-full text-[11px] font-bold shadow-xs">
-                            <span className="material-symbols-outlined text-[13px] text-red-600">cancel</span>
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-rose-100 text-rose-950 border border-rose-300 rounded-full text-[11px] font-bold shadow-xs">
+                            <span className="material-symbols-outlined text-[13px] text-rose-800">cancel</span>
                             <span>Denied / Failed</span>
                           </span>
                         )}
@@ -532,7 +528,7 @@ export default function AdminAuditCenter() {
                 <span className="font-bold text-slate-900">
                   {Math.min(page * pageSize, pagination.total)}
                 </span>{" "}
-                of <span className="font-bold text-slate-900">{pagination.total.toLocaleString()}</span> immutable logs
+                of <span className="font-bold text-slate-900">{pagination.total.toLocaleString()}</span> audit logs
               </div>
 
               <div className="flex items-center gap-2">
@@ -577,7 +573,7 @@ export default function AdminAuditCenter() {
                 <div className="flex items-center gap-2">
                   <span className="material-symbols-outlined text-teal-700 text-[20px]">lock</span>
                   <span className="text-xs font-bold uppercase tracking-wider text-teal-900">
-                    Immutable Audit Record
+                    Audit Log Record
                   </span>
                 </div>
                 <h3 className="font-manrope text-lg sm:text-xl font-extrabold text-slate-900 mt-1">
@@ -736,7 +732,7 @@ export default function AdminAuditCenter() {
                   shield_locked
                 </span>
                 <p className="text-xs text-slate-700 leading-relaxed font-medium">
-                  <strong className="text-slate-900 font-bold">Compliance Guarantee:</strong> This audit event was recorded by the central compliance engine. Vitalis Health enforces append-only storage; records cannot be updated or deleted via application APIs.
+                  <strong className="text-slate-900 font-bold">Application Audit Policy:</strong> Recorded by the application audit service. Audit records cannot be modified or deleted through application API routes (cryptographic hash chaining and database triggers are not configured).
                 </p>
               </div>
             </div>

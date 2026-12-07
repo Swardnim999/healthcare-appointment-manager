@@ -2,6 +2,9 @@ import { Router } from "express";
 import prisma from "../utils/db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { recordAuditEvent, recordSecurityEvent, AuditCategory, AuditAction } from "../services/audit.js";
+import { getClinicDayBoundsUtc, isValidCalendarDateStr } from "../utils/timezone.js";
+import { resolveEffectiveAiUrgency } from "../services/llm.js";
+import { classifyMedicationRegimen, resolvePrescriptionStartAt } from "../utils/medications.js";
 
 const router = Router();
 
@@ -23,13 +26,35 @@ function sanitizeClinicalRecord(appt) {
   const parsedPrescription = safeParse(appt.prescription) || [];
   const parsedPreVisit = safeParse(appt.preVisitSummary);
   const parsedPostVisit = safeParse(appt.postVisitSummary);
+  const firstItem = Array.isArray(parsedPrescription) && parsedPrescription.length > 0 ? parsedPrescription[0] : null;
+  const earliestReminder = Array.isArray(appt.medicationReminders) && appt.medicationReminders.length > 0
+    ? appt.medicationReminders[0].createdAt
+    : null;
+  const { startAt } = resolvePrescriptionStartAt(firstItem, appt, earliestReminder);
+  const medicationRegimens = appt.status === "COMPLETED" && Array.isArray(parsedPrescription)
+    ? parsedPrescription
+        .filter((p) => p && p.drug)
+        .map((p) => ({
+          drug: p.drug,
+          dose: p.dose || "",
+          frequency: p.frequency || "",
+          ...classifyMedicationRegimen({
+            item: p,
+            appointment: appt,
+            earliestReminderCreatedAt: earliestReminder,
+          }),
+        }))
+    : [];
 
   return {
     id: appt.id,
     slotStart: appt.slotStart,
     slotEnd: appt.slotEnd,
     status: appt.status,
-    urgency: appt.urgency || "LOW",
+    urgency: resolveEffectiveAiUrgency(parsedPreVisit, appt.urgency),
+    prescriptionStartAt: appt.status === "COMPLETED" && startAt ? startAt.toISOString() : null,
+    activeMedicationCount: medicationRegimens.filter((m) => m.status === "ACTIVE").length,
+    medicationRegimens,
     symptomText: appt.symptomText || "",
     doctor: appt.doctor
       ? {
@@ -71,14 +96,22 @@ router.get("/patient/mine", requireAuth, requireRole("PATIENT"), async (req, res
   if (startDate || endDate) {
     whereClause.slotStart = {};
     if (startDate) {
-      const start = new Date(startDate);
-      if (!isNaN(start.getTime())) whereClause.slotStart.gte = start;
+      if (isValidCalendarDateStr(String(startDate))) {
+        whereClause.slotStart.gte = getClinicDayBoundsUtc(String(startDate)).dayStart;
+      } else {
+        const start = new Date(startDate);
+        if (!isNaN(start.getTime())) whereClause.slotStart.gte = start;
+      }
     }
     if (endDate) {
-      const end = new Date(endDate);
-      if (!isNaN(end.getTime())) {
-        end.setHours(23, 59, 59, 999);
-        whereClause.slotStart.lte = end;
+      if (isValidCalendarDateStr(String(endDate))) {
+        whereClause.slotStart.lte = getClinicDayBoundsUtc(String(endDate)).dayEnd;
+      } else {
+        const end = new Date(endDate);
+        if (!isNaN(end.getTime())) {
+          end.setHours(23, 59, 59, 999);
+          whereClause.slotStart.lte = end;
+        }
       }
     }
   }
@@ -92,6 +125,7 @@ router.get("/patient/mine", requireAuth, requireRole("PATIENT"), async (req, res
         },
       },
       patient: { select: { id: true, name: true, email: true } },
+      medicationReminders: { select: { createdAt: true }, orderBy: { createdAt: "asc" }, take: 1 },
     },
     orderBy: { slotStart: "desc" },
   });
@@ -174,6 +208,7 @@ router.get("/patient/mine/:appointmentId", requireAuth, requireRole("PATIENT"), 
         },
       },
       patient: { select: { id: true, name: true, email: true } },
+      medicationReminders: { select: { createdAt: true }, orderBy: { createdAt: "asc" }, take: 1 },
     },
   });
 
@@ -214,6 +249,7 @@ router.get("/patient/:patientId", requireAuth, requireRole("DOCTOR", "ADMIN"), a
       where: {
         doctorId: doctorProfile.id,
         patientId,
+        status: { in: ["BOOKED", "COMPLETED"] },
       },
     });
 
@@ -257,6 +293,7 @@ router.get("/patient/:patientId", requireAuth, requireRole("DOCTOR", "ADMIN"), a
         },
       },
       patient: { select: { id: true, name: true, email: true } },
+      medicationReminders: { select: { createdAt: true }, orderBy: { createdAt: "asc" }, take: 1 },
     },
     orderBy: { slotStart: "desc" },
   });

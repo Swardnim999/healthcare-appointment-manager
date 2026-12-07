@@ -1,6 +1,6 @@
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer, getTestFixtures, resetDatabase } from './helpers.js';
+import { startTestServer, getTestFixtures, resetDatabase, getFutureClinicDateStr } from './helpers.js';
 import prisma from '../src/utils/db.js';
 import { getDoctorScheduleSlots } from '../src/routes/doctors.js';
 
@@ -25,7 +25,7 @@ describe('Phase 4: Doctor Leave Requests & Admin Approval Workflow', () => {
   });
 
   it('allows doctor to submit leave request, validates input, and prevents duplicates', async () => {
-    const futureDate = '2026-11-23'; // Monday
+    const futureDate = getFutureClinicDateStr(1, 14); // Future Monday
 
     // 1. Unauthenticated request rejected with 401
     const unauthRes = await fetch(`${baseUrl}/doctors/me/leave-requests`, {
@@ -91,7 +91,7 @@ describe('Phase 4: Doctor Leave Requests & Admin Approval Workflow', () => {
   });
 
   it('guarantees REQUESTED leave does NOT block slots or cancel appointments prior to approval', async () => {
-    const targetDate = '2026-11-23'; // Monday
+    const targetDate = getFutureClinicDateStr(1, 14); // Future Monday
     const slots = getDoctorScheduleSlots(fixtures.doctor, targetDate);
     const slotA = slots[0];
 
@@ -129,7 +129,7 @@ describe('Phase 4: Doctor Leave Requests & Admin Approval Workflow', () => {
   });
 
   it('executes approval workflow: REQUESTED -> APPROVED creates operational DoctorLeave, resolves conflicts, and blocks future transitions', async () => {
-    const targetDate = '2026-11-23'; // Monday
+    const targetDate = getFutureClinicDateStr(1, 14); // Future Monday
     const slots = getDoctorScheduleSlots(fixtures.doctor, targetDate);
     const slotA = slots[0];
 
@@ -209,7 +209,7 @@ describe('Phase 4: Doctor Leave Requests & Admin Approval Workflow', () => {
   });
 
   it('executes rejection workflow: REQUESTED -> REJECTED does NOT create leave or affect appointments', async () => {
-    const targetDate = '2026-11-23'; // Monday
+    const targetDate = getFutureClinicDateStr(1, 14); // Future Monday
     const slots = getDoctorScheduleSlots(fixtures.doctor, targetDate);
     const slotA = slots[0];
 

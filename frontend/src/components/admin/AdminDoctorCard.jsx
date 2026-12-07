@@ -1,4 +1,4 @@
-import { formatDoctorName, getDoctorInitials } from "../../utils/formatters";
+import { CLINIC_TIMEZONE_LABEL, formatDoctorName, getDoctorInitials } from "../../utils/formatters";
 
 const ALL_DAYS = [
   { key: "mon", label: "Mon" },
@@ -67,14 +67,14 @@ export default function AdminDoctorCard({ doctor, onEdit, onScheduleLeave }) {
         <div className="flex items-center justify-between text-xs text-slate-600 font-medium pb-1 border-b border-slate-200/60">
           <span className="flex items-center gap-1.5 font-bold text-slate-900">
             <span className="material-symbols-outlined text-[16px] text-teal-700">timer</span>
-            Weekly Consultation Hours
+            Weekly Consultation Hours ({CLINIC_TIMEZONE_LABEL})
           </span>
           <span className="text-[11px] text-slate-500 font-medium">
             {slotMin}-minute consultation slots
           </span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 pt-1">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
           {ALL_DAYS.map((d) => {
             const hours = workingHours[d.key];
             const isOpen = hours && Array.isArray(hours) && hours[0] && hours[1];
@@ -84,15 +84,15 @@ export default function AdminDoctorCard({ doctor, onEdit, onScheduleLeave }) {
                 key={d.key}
                 className={`p-2.5 rounded-xl border text-center transition-all shadow-xs ${
                   isOpen
-                    ? "bg-white/70 border-white/90 text-slate-900"
-                    : "bg-white/20 border-white/40 opacity-60 text-slate-400"
+                    ? "bg-white/75 border-white/90 text-slate-900"
+                    : "bg-white/25 border-white/40 opacity-75 text-slate-500"
                 }`}
               >
                 <span className="text-[11px] font-bold uppercase tracking-wider block text-slate-900">
                   {d.label}
                 </span>
-                <span className="text-[11px] font-mono font-bold block mt-0.5 truncate text-teal-900">
-                  {isOpen ? `${hours[0]}-${hours[1]}` : "Closed"}
+                <span className="text-[11px] font-mono font-bold block mt-0.5 whitespace-nowrap text-teal-950">
+                  {isOpen ? `${hours[0]}–${hours[1]}` : "Closed"}
                 </span>
               </div>
             );

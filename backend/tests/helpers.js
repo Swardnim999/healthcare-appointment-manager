@@ -41,6 +41,28 @@ setEmailTransportMock({ sendMail: async () => ({ messageId: 'test-mock-mail-id' 
 
 export const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-jwt-key-change-in-production';
 
+const CLINIC_TIMEZONE = process.env.CLINIC_TIMEZONE || 'Asia/Kolkata';
+
+/**
+ * Returns a future YYYY-MM-DD date string in the clinic timezone matching
+ * `targetWeekday` (0=Sun..6=Sat), at least `minDaysAhead` days from today.
+ */
+export function getFutureClinicDateStr(targetWeekday = 1, minDaysAhead = 7) {
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: CLINIC_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const todayStr = fmt.format(new Date());
+  const [y, m, d] = todayStr.split('-').map(Number);
+  const cursor = new Date(Date.UTC(y, m - 1, d + minDaysAhead));
+  while (cursor.getUTCDay() !== targetWeekday) {
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return cursor.toISOString().slice(0, 10);
+}
+
 export async function startTestServer() {
   return new Promise((resolve) => {
     const server = app.listen(0, '127.0.0.1', () => {

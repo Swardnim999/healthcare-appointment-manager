@@ -82,9 +82,17 @@ router.get("/oauth/callback", async (req, res) => {
 router.get("/status", requireAuth, async (req, res) => {
   const tokenRow = await prisma.googleToken.findUnique({
     where: { userId: req.user.id },
-    select: { id: true, expiryDate: true },
+    select: { id: true, accessToken: true, refreshToken: true, expiryDate: true },
   });
-  res.json({ connected: Boolean(tokenRow) });
+  const hasUsableToken = Boolean(
+    tokenRow &&
+      (tokenRow.refreshToken ||
+        (tokenRow.accessToken && tokenRow.expiryDate && new Date(tokenRow.expiryDate).getTime() > Date.now()))
+  );
+  res.json({
+    connected: hasUsableToken,
+    hasRefreshToken: Boolean(tokenRow?.refreshToken),
+  });
 });
 
 export default router;

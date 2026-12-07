@@ -1,3 +1,6 @@
+import { getClinicDateKey, getClinicTodayDateStr } from "../../utils/formatters";
+import { getAiUrgencyInfo, splitBookedAppointments } from "../../utils/clinicalHelpers";
+
 export default function DoctorMetricsBar({ appointments = [], loading = false }) {
   if (loading) {
     return (
@@ -15,18 +18,22 @@ export default function DoctorMetricsBar({ appointments = [], loading = false })
     );
   }
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getClinicTodayDateStr();
 
   const isToday = (isoDate) => {
     if (!isoDate) return false;
-    const date = new Date(isoDate);
-    const localDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-    return isoDate.startsWith(todayStr) || localDate === todayStr;
+    return getClinicDateKey(isoDate) === todayStr;
   };
 
   const bookedAppts = appointments.filter((a) => a.status === "BOOKED");
-  const todayConsultations = appointments.filter((a) => a.status === "BOOKED" && isToday(a.slotStart));
-  const urgentCases = bookedAppts.filter((a) => a.urgency === "HIGH" || a.urgency === "MEDIUM");
+  const { activeUpcoming, overdue } = splitBookedAppointments(appointments);
+  const todayConsultations = activeUpcoming.filter((a) => isToday(a.slotStart));
+  const todayOverdueCount = overdue.filter((a) => isToday(a.slotStart)).length;
+  const urgentCases = activeUpcoming.filter((a) => {
+    const info = getAiUrgencyInfo(a);
+    return info.isAssessed && (info.urgency === "HIGH" || info.urgency === "MEDIUM");
+  });
+  const unassessedBookedCount = activeUpcoming.filter((a) => !getAiUrgencyInfo(a).isAssessed).length;
   const completedToday = appointments.filter((a) => a.status === "COMPLETED" && (isToday(a.slotStart) || isToday(a.updatedAt)));
 
   const stats = [
@@ -35,21 +42,34 @@ export default function DoctorMetricsBar({ appointments = [], loading = false })
       value: todayConsultations.length,
       icon: "calendar_today",
       color: "bg-sky-500/15 text-sky-800 border-sky-500/25",
-      indicator: todayConsultations.length > 0 ? `${todayConsultations.length} scheduled` : "No visits today",
+      indicator:
+        todayConsultations.length > 0
+          ? `${todayConsultations.length} upcoming/ongoing${todayOverdueCount > 0 ? ` · ${todayOverdueCount} overdue` : ""}`
+          : todayOverdueCount > 0
+          ? `${todayOverdueCount} overdue today`
+          : "No upcoming visits today",
     },
     {
-      label: "Urgent Attention",
+      label: "AI-Assessed Priority",
       value: urgentCases.length,
       icon: "priority_high",
       color: urgentCases.length > 0 ? "bg-red-500/15 text-red-800 border-red-500/25" : "bg-teal-500/10 text-teal-800 border-teal-500/20",
-      indicator: urgentCases.length > 0 ? "Triage alert flagged" : "All cases stable",
+      indicator:
+        urgentCases.length > 0
+          ? "High/Medium active triage"
+          : unassessedBookedCount > 0
+          ? `${unassessedBookedCount} unassessed pending review`
+          : "All assessed active cases stable",
     },
     {
       label: "Pending Charting",
       value: bookedAppts.length,
       icon: "edit_note",
       color: "bg-teal-500/15 text-teal-800 border-teal-500/25",
-      indicator: `${bookedAppts.length} active in queue`,
+      indicator:
+        overdue.length > 0
+          ? `${activeUpcoming.length} upcoming · ${overdue.length} overdue`
+          : `${activeUpcoming.length} active in queue`,
     },
     {
       label: "Completed Visits",

@@ -4,6 +4,17 @@ import { requireAuth, requireRole } from "../middleware/auth.js";
 import { createNotificationOnce, NotificationType } from "../services/notifications.js";
 import { formatDoctorDisplayName } from "../utils/formatters.js";
 import { recordAuditEvent, AuditCategory, AuditAction } from "../services/audit.js";
+import {
+  clinicLocalToUtcDate,
+  getClinicDateStr,
+  getClinicDayBoundsUtc,
+  getClinicDayKey,
+  getClinicTimezone,
+  getClinicTimezoneLabel,
+  getZonedParts,
+  isValidCalendarDateStr,
+} from "../utils/timezone.js";
+import { withDoctorLockTransaction } from "../utils/locking.js";
 
 const router = Router();
 
@@ -84,12 +95,11 @@ router.post("/me/leave-requests", requireAuth, requireRole("DOCTOR"), async (req
     return res.status(400).json({ error: "Invalid date format. Must be YYYY-MM-DD" });
   }
 
-  const parsedDate = new Date(date + "T00:00:00");
-  if (isNaN(parsedDate.getTime())) {
+  if (!isValidCalendarDateStr(date)) {
     return res.status(400).json({ error: "Invalid calendar date" });
   }
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getClinicDateStr(new Date());
   if (date < today) {
     return res.status(400).json({ error: "Cannot request leave for a past date" });
   }
@@ -210,50 +220,54 @@ router.patch("/me/schedule", requireAuth, requireRole("DOCTOR"), async (req, res
     }
   }
 
-  // Check if any upcoming booked appointments fall outside new schedule
-  const upcomingBooked = await prisma.appointment.findMany({
-    where: {
-      doctorId: doctor.id,
-      status: "BOOKED",
-      slotStart: { gte: new Date() },
-    },
-  });
+  const { outsideHoursCount, updatedProfile } = await withDoctorLockTransaction([doctor.id], async (tx) => {
+    // Re-read upcoming booked appointments under the doctor lock so schedule changes serialize cleanly with bookings
+    const upcomingBooked = await tx.appointment.findMany({
+      where: {
+        doctorId: doctor.id,
+        status: "BOOKED",
+        slotStart: { gte: new Date() },
+      },
+    });
 
-  let outsideHoursCount = 0;
-  if (workingHours) {
-    for (const appt of upcomingBooked) {
-      const dayKey = appt.slotStart.toLocaleDateString("en-US", { weekday: "short" }).toLowerCase().slice(0, 3);
-      const dayHours = cleanedWorkingHours[dayKey];
-      if (!dayHours) {
-        outsideHoursCount++;
-      } else {
-        const [startH, startM] = dayHours[0].split(":").map(Number);
-        const [endH, endM] = dayHours[1].split(":").map(Number);
-        const apptStartH = appt.slotStart.getHours();
-        const apptStartM = appt.slotStart.getMinutes();
-        const apptEndH = appt.slotEnd.getHours();
-        const apptEndM = appt.slotEnd.getMinutes();
-        const startMin = startH * 60 + startM;
-        const endMin = endH * 60 + endM;
-        const apptStartMin = apptStartH * 60 + apptStartM;
-        const apptEndMin = apptEndH * 60 + apptEndM;
-        if (apptStartMin < startMin || apptEndMin > endMin) {
-          outsideHoursCount++;
+    let count = 0;
+    if (workingHours) {
+      for (const appt of upcomingBooked) {
+        const startParts = getZonedParts(appt.slotStart);
+        const endParts = getZonedParts(appt.slotEnd);
+        const dayKey = startParts.weekdayKey;
+        const dayHours = cleanedWorkingHours[dayKey];
+        if (!dayHours) {
+          count++;
+        } else {
+          const [startH, startM] = dayHours[0].split(":").map(Number);
+          const [endH, endM] = dayHours[1].split(":").map(Number);
+          const startMin = startH * 60 + startM;
+          const endMin = endH * 60 + endM;
+          const apptStartMin = startParts.hour * 60 + startParts.minute;
+          const apptEndMin = endParts.dateStr !== startParts.dateStr
+            ? 24 * 60 + endParts.hour * 60 + endParts.minute
+            : endParts.hour * 60 + endParts.minute;
+          if (apptStartMin < startMin || apptEndMin > endMin) {
+            count++;
+          }
         }
       }
     }
-  }
 
-  const updatedProfile = await prisma.doctorProfile.update({
-    where: { id: doctor.id },
-    data: {
-      ...(slotDurationMin !== undefined && { slotDurationMin: Number(slotDurationMin) }),
-      ...(workingHours !== undefined && { workingHours: JSON.stringify(cleanedWorkingHours) }),
-    },
-    include: {
-      user: { select: { id: true, name: true, email: true } },
-      leaves: true,
-    },
+    const profile = await tx.doctorProfile.update({
+      where: { id: doctor.id },
+      data: {
+        ...(slotDurationMin !== undefined && { slotDurationMin: Number(slotDurationMin) }),
+        ...(workingHours !== undefined && { workingHours: JSON.stringify(cleanedWorkingHours) }),
+      },
+      include: {
+        user: { select: { id: true, name: true, email: true } },
+        leaves: true,
+      },
+    });
+
+    return { outsideHoursCount: count, updatedProfile: profile };
   });
 
   let warning = null;
@@ -274,7 +288,7 @@ router.get("/", async (req, res) => {
   const { specialization } = req.query;
   const doctors = await prisma.doctorProfile.findMany({
     where: specialization
-      ? { specialization: { contains: specialization } }
+      ? { specialization: { contains: String(specialization).trim(), mode: "insensitive" } }
       : undefined,
     include: { user: { select: { id: true, name: true, email: true } } },
   });
@@ -282,21 +296,15 @@ router.get("/", async (req, res) => {
 });
 
 export function getDoctorScheduleSlots(doctor, dateStr) {
-  if (!doctor || !doctor.workingHours) return [];
+  if (!doctor || !doctor.workingHours || !isValidCalendarDateStr(dateStr)) return [];
   const workingHours = typeof doctor.workingHours === "string" ? JSON.parse(doctor.workingHours) : doctor.workingHours;
-  const dayKey = new Date(dateStr + "T00:00:00").toLocaleDateString("en-US", { weekday: "short" }).toLowerCase().slice(0, 3);
+  const dayKey = getClinicDayKey(dateStr);
   const hours = workingHours[dayKey];
   if (!hours || !hours[0] || !hours[1]) return [];
 
-  const [startH, startM] = hours[0].split(":").map(Number);
-  const [endH, endM] = hours[1].split(":").map(Number);
   const slotMs = (doctor.slotDurationMin || 30) * 60 * 1000;
-
-  const dayStart = new Date(dateStr + "T00:00:00");
-  let cursor = new Date(dayStart);
-  cursor.setHours(startH, startM, 0, 0);
-  const end = new Date(dayStart);
-  end.setHours(endH, endM, 0, 0);
+  let cursor = clinicLocalToUtcDate(dateStr, hours[0]);
+  const end = clinicLocalToUtcDate(dateStr, hours[1]);
 
   const allSlots = [];
   while (cursor.getTime() + slotMs <= end.getTime()) {
@@ -310,18 +318,10 @@ export function isValidDoctorSlotTime(doctor, targetDate) {
   const target = new Date(targetDate);
   if (isNaN(target.getTime())) return false;
 
-  const isoDate = target.toISOString().slice(0, 10);
-  const localDate = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
+  const clinicDate = getClinicDateStr(target);
+  const validSlots = getDoctorScheduleSlots(doctor, clinicDate);
 
-  const validSlotsIso = getDoctorScheduleSlots(doctor, isoDate);
-  const validSlotsLocal = getDoctorScheduleSlots(doctor, localDate);
-
-  const validTimestamps = new Set([
-    ...validSlotsIso.map((s) => s.getTime()),
-    ...validSlotsLocal.map((s) => s.getTime()),
-  ]);
-
-  return validTimestamps.has(target.getTime());
+  return validSlots.some((s) => s.getTime() === target.getTime());
 }
 
 // Public: get available slots for a doctor on a given date (YYYY-MM-DD)
@@ -329,6 +329,9 @@ router.get("/:doctorId/slots", async (req, res) => {
   const { doctorId } = req.params;
   const { date } = req.query;
   if (!date) return res.status(400).json({ error: "date query param (YYYY-MM-DD) required" });
+  if (!isValidCalendarDateStr(String(date))) {
+    return res.status(400).json({ error: "Invalid date format. Must be YYYY-MM-DD" });
+  }
 
   const doctor = await prisma.doctorProfile.findUnique({ where: { id: doctorId } });
   if (!doctor) return res.status(404).json({ error: "Doctor not found" });
@@ -337,29 +340,48 @@ router.get("/:doctorId/slots", async (req, res) => {
   const onLeave = await prisma.doctorLeave.findUnique({
     where: { doctorId_date: { doctorId, date } },
   });
-  if (onLeave) return res.json({ available: false, reason: "Doctor on leave", slots: [] });
+  if (onLeave) {
+    return res.json({
+      available: false,
+      reason: "Doctor on leave",
+      slots: [],
+      clinicTimezone: getClinicTimezone(),
+      clinicTimezoneLabel: getClinicTimezoneLabel(),
+    });
+  }
 
   const allSlots = getDoctorScheduleSlots(doctor, date);
+  const slotMs = (doctor.slotDurationMin || 30) * 60 * 1000;
 
-  // Exclude slots that are BOOKED or currently HELD-and-not-expired
-  const dayStart = new Date(date + "T00:00:00");
-  const dayEnd = new Date(dayStart);
-  dayEnd.setHours(23, 59, 59, 999);
+  // Exclude slots that overlap BOOKED, COMPLETED, or active HELD appointments
+  const { dayStart, dayEnd } = getClinicDayBoundsUtc(date);
+  const now = new Date();
   const taken = await prisma.appointment.findMany({
     where: {
       doctorId,
-      slotStart: { gte: dayStart, lte: dayEnd },
-      OR: [{ status: { in: ["BOOKED", "COMPLETED"] } }, { status: "HELD", holdExpiresAt: { gt: new Date() } }],
+      slotStart: { lt: dayEnd },
+      slotEnd: { gt: dayStart },
+      OR: [{ status: { in: ["BOOKED", "COMPLETED"] } }, { status: "HELD", holdExpiresAt: { gt: now } }],
     },
-    select: { slotStart: true },
+    select: { slotStart: true, slotEnd: true },
   });
-  const takenSet = new Set(taken.map((t) => t.slotStart.toISOString()));
 
   const freeSlots = allSlots
-    .filter((s) => !takenSet.has(s.toISOString()))
+    .filter((s) => {
+      const startMs = s.getTime();
+      const endMs = startMs + slotMs;
+      if (startMs <= now.getTime()) return false;
+      return !taken.some((t) => startMs < t.slotEnd.getTime() && endMs > t.slotStart.getTime());
+    })
     .map((s) => s.toISOString());
 
-  res.json({ available: true, slots: freeSlots, slotDurationMin: doctor.slotDurationMin });
+  res.json({
+    available: true,
+    slots: freeSlots,
+    slotDurationMin: doctor.slotDurationMin,
+    clinicTimezone: getClinicTimezone(),
+    clinicTimezoneLabel: getClinicTimezoneLabel(),
+  });
 });
 
 export default router;

@@ -32,6 +32,7 @@ Thumbs.db
 # IDE
 .vscode/
 .idea/
+*.code-workspace
 
 # Temporary files
 *.tmp

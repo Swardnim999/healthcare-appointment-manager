@@ -4,9 +4,7 @@
  */
 export function formatDoctorDisplayName(name = "") {
   if (!name || typeof name !== "string") return "Doctor";
-  const trimmed = name.trim();
-  if (/^dr\.?\s+/i.test(trimmed)) {
-    return trimmed.replace(/^dr\.?\s+/i, "Dr. ");
-  }
-  return `Dr. ${trimmed}`;
+  const cleaned = name.trim().replace(/^(dr\.\s*|dr\s+)+/i, "").trim();
+  if (!cleaned) return "Doctor";
+  return `Dr. ${cleaned}`;
 }

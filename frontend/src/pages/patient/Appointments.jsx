@@ -5,7 +5,21 @@ import Header from "../../components/Header.jsx";
 import MobileBottomNav from "../../components/MobileBottomNav.jsx";
 import RescheduleModal from "../../components/RescheduleModal.jsx";
 import CancelAppointmentModal from "../../components/CancelAppointmentModal.jsx";
-import { formatDoctorName } from "../../utils/formatters";
+import {
+  CLINIC_TIMEZONE_LABEL,
+  formatClinicDate,
+  formatClinicTime,
+  formatDoctorName,
+  getClinicDateKey,
+  syncClinicTimezone,
+} from "../../utils/formatters";
+import {
+  getAiUrgencyInfo,
+  isAiSummaryFallback,
+  classifyAppointmentTemporal,
+  splitBookedAppointments,
+  formatIntegrationSummary,
+} from "../../utils/clinicalHelpers";
 
 export default function PatientAppointments() {
   const navigate = useNavigate();
@@ -97,7 +111,7 @@ export default function PatientAppointments() {
     setRescheduleError("");
     setRescheduleSuccess("");
     setSelectedSlot("");
-    const defaultDate = appt.slotStart.slice(0, 10);
+    const defaultDate = getClinicDateKey(appt.slotStart);
     setRescheduleDate(defaultDate);
     fetchSlotsForDate(appt.doctorId, defaultDate);
   }
@@ -109,6 +123,7 @@ export default function PatientAppointments() {
     setSelectedSlot("");
     try {
       const data = await api(`/doctors/${doctorId}/slots?date=${date}`);
+      syncClinicTimezone(data?.clinicTimezone);
       if (!data.available) {
         setAvailableSlots([]);
         setRescheduleError(data.reason || "Doctor unavailable on this date");
@@ -128,11 +143,11 @@ export default function PatientAppointments() {
     setRescheduling(true);
     setRescheduleError("");
     try {
-      await api(`/appointments/${reschedulingAppt.id}/reschedule`, {
+      const res = await api(`/appointments/${reschedulingAppt.id}/reschedule`, {
         method: "POST",
         body: { newSlotStart: selectedSlot },
       });
-      setRescheduleSuccess("Appointment rescheduled successfully!");
+      setRescheduleSuccess(formatIntegrationSummary(res?.integrations, "patient").buildToast("Appointment rescheduled"));
       setTimeout(() => {
         setReschedulingAppt(null);
         loadAppointments();
@@ -144,9 +159,16 @@ export default function PatientAppointments() {
     }
   }
 
+  const { activeUpcoming, overdue } = splitBookedAppointments(appointments);
+
   // Filter appointments
   const filteredAppointments = appointments.filter((appt) => {
-    if (statusFilter !== "ALL" && appt.status !== statusFilter) {
+    const temporal = classifyAppointmentTemporal(appt);
+    if (statusFilter === "UPCOMING" && temporal !== "UPCOMING" && temporal !== "ONGOING") {
+      return false;
+    } else if (statusFilter === "OVERDUE" && temporal !== "OVERDUE") {
+      return false;
+    } else if (statusFilter !== "ALL" && statusFilter !== "UPCOMING" && statusFilter !== "OVERDUE" && appt.status !== statusFilter) {
       return false;
     }
     if (searchQuery.trim()) {
@@ -219,7 +241,8 @@ export default function PatientAppointments() {
             <div className="flex items-center gap-1.5 p-1 bg-white/60 backdrop-blur-md rounded-xl overflow-x-auto border border-white/80">
               {[
                 { key: "ALL", label: `All (${appointments.length})` },
-                { key: "BOOKED", label: `Upcoming (${appointments.filter((a) => a.status === "BOOKED").length})` },
+                { key: "UPCOMING", label: `Upcoming (${activeUpcoming.length})` },
+                { key: "OVERDUE", label: `Overdue (${overdue.length})` },
                 { key: "COMPLETED", label: `Completed (${appointments.filter((a) => a.status === "COMPLETED").length})` },
               ].map((tab) => (
                 <button
@@ -271,29 +294,21 @@ export default function PatientAppointments() {
         ) : filteredAppointments.length > 0 ? (
           <div className="space-y-4">
             {filteredAppointments.map((appt) => {
-              const startDate = new Date(appt.slotStart);
-              const formattedDate = startDate.toLocaleDateString("en-US", {
+              const formattedDate = formatClinicDate(appt.slotStart, {
                 weekday: "long",
                 month: "long",
                 day: "numeric",
                 year: "numeric",
               });
-              const formattedTime = startDate.toLocaleTimeString("en-US", {
-                hour: "numeric",
-                minute: "2-digit",
-                hour12: true,
-              });
+              const formattedTime = `${formatClinicTime(appt.slotStart)} (${CLINIC_TIMEZONE_LABEL})`;
               const doctorName = formatDoctorName(appt.doctor?.user?.name || "Doctor");
               const isUpcoming = appt.status === "BOOKED";
               const isCompleted = appt.status === "COMPLETED";
+              const temporalState = classifyAppointmentTemporal(appt);
+              const isOverdue = temporalState === "OVERDUE";
+              const isOngoing = temporalState === "ONGOING";
 
-              const urgency = (appt.urgency || appt.preVisitSummary?.urgency || "LOW").toUpperCase();
-              const urgencyBadgeClass =
-                urgency === "HIGH"
-                  ? "bg-red-500/15 text-red-800 border-red-500/25"
-                  : urgency === "MEDIUM"
-                  ? "bg-amber-500/15 text-amber-900 border-amber-500/25"
-                  : "bg-emerald-500/15 text-emerald-800 border-emerald-500/25";
+              const urgencyInfo = getAiUrgencyInfo(appt);
 
               return (
                 <div
@@ -333,7 +348,9 @@ export default function PatientAppointments() {
                     <div className="flex items-center sm:flex-col sm:items-end gap-2 self-start">
                       <span
                         className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider border shadow-xs ${
-                          isUpcoming
+                          isOverdue
+                            ? "bg-amber-500/15 text-amber-900 border-amber-500/25"
+                            : isUpcoming
                             ? "bg-teal-500/15 text-teal-900 border-teal-500/25"
                             : isCompleted
                             ? "bg-emerald-500/15 text-emerald-800 border-emerald-500/25"
@@ -341,16 +358,20 @@ export default function PatientAppointments() {
                         }`}
                       >
                         <span className="w-2 h-2 rounded-full bg-current"></span>
-                        {appt.status}
+                        {isOverdue ? "Past / Overdue" : isOngoing ? "Ongoing" : appt.status}
                       </span>
 
-                      {isUpcoming && appt.urgency && (
+                      {isUpcoming && (
                         <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold border shadow-xs ${urgencyBadgeClass}`}
-                          title="Based on submitted symptoms. AI-assisted assessment, not a diagnosis."
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold border shadow-xs ${urgencyInfo.badgeClass}`}
+                          title={urgencyInfo.isAssessed
+                            ? "Based on submitted symptoms. AI-assisted assessment, not a diagnosis."
+                            : "AI assessment unavailable — clinician review required."}
                         >
-                          <span className="material-symbols-outlined text-[13px]">bolt</span>
-                          <span>AI Urgency: {urgency}</span>
+                          <span className="material-symbols-outlined text-[13px]">
+                            {urgencyInfo.isAssessed ? "bolt" : "pending"}
+                          </span>
+                          <span>{urgencyInfo.shortLabel}</span>
                         </span>
                       )}
                     </div>
@@ -523,7 +544,9 @@ export default function PatientAppointments() {
               {/* Doctor Visit Notes */}
               <div className="bg-white/50 backdrop-blur-md rounded-2xl border border-white/80 p-4 space-y-2 shadow-xs">
                 <span className="text-xs font-bold uppercase tracking-wider text-teal-800 block">
-                  Patient Summary
+                  {isAiSummaryFallback(viewingSummaryAppt.postVisitSummary)
+                    ? "Standard Visit Care Note (AI Summary Unavailable)"
+                    : "AI-Assisted Patient Summary"}
                 </span>
                 <p className="text-xs sm:text-sm text-slate-800 leading-relaxed font-medium">
                   {viewingSummaryAppt.postVisitSummary?.summary || "Your doctor completed your visit."}

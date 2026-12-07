@@ -3,7 +3,13 @@ import { Link } from "react-router-dom";
 import { api, getUser } from "../../api";
 import Header from "../../components/Header.jsx";
 import MobileBottomNav from "../../components/MobileBottomNav.jsx";
-import { formatDoctorName } from "../../utils/formatters";
+import {
+  CLINIC_TIMEZONE_LABEL,
+  formatClinicDate,
+  formatClinicTime,
+  formatDoctorName,
+} from "../../utils/formatters";
+import { getAiUrgencyInfo, isAiSummaryFallback } from "../../utils/clinicalHelpers";
 
 export default function PatientMedicalHistory() {
   const user = getUser();
@@ -103,7 +109,7 @@ export default function PatientMedicalHistory() {
   );
 
   const formattedRecentDate = summary.mostRecentVisitDate
-    ? new Date(summary.mostRecentVisitDate).toLocaleDateString("en-US", {
+    ? formatClinicDate(summary.mostRecentVisitDate, {
         month: "short",
         day: "numeric",
         year: "numeric",
@@ -297,24 +303,10 @@ export default function PatientMedicalHistory() {
             {records.map((record) => {
               const doctorName = formatDoctorName(record.doctor?.name || "Doctor");
               const spec = record.doctor?.specialization || "General Medicine";
-              const startDate = new Date(record.slotStart);
-              const formattedDate = startDate.toLocaleDateString("en-US", {
-                weekday: "short",
-                month: "short",
-                day: "numeric",
-                year: "numeric",
-              });
-              const formattedTime = startDate.toLocaleTimeString("en-US", {
-                hour: "numeric",
-                minute: "2-digit",
-                hour12: true,
-              });
+              const formattedDate = formatClinicDate(record.slotStart);
+              const formattedTime = `${formatClinicTime(record.slotStart)} (${CLINIC_TIMEZONE_LABEL})`;
 
-              const urgencyBadge = {
-                HIGH: "bg-red-500/15 text-red-800 border-red-500/25",
-                MEDIUM: "bg-amber-500/15 text-amber-900 border-amber-500/25",
-                LOW: "bg-emerald-500/15 text-emerald-800 border-emerald-500/25",
-              }[record.urgency] || "bg-slate-200/80 text-slate-700 border-slate-300";
+              const urgencyInfo = getAiUrgencyInfo(record);
 
               const rxCount = record.prescription?.length || 0;
 
@@ -360,8 +352,8 @@ export default function PatientMedicalHistory() {
                           <span>{formattedDate} · {formattedTime}</span>
                         </span>
 
-                        <span className={`text-[11px] font-bold tracking-wider uppercase px-2.5 py-0.5 rounded-full border shadow-xs ${urgencyBadge}`}>
-                          Urgency: {record.urgency}
+                        <span className={`text-[11px] font-bold tracking-wider uppercase px-2.5 py-0.5 rounded-full border shadow-xs ${urgencyInfo.badgeClass}`}>
+                          {urgencyInfo.isAssessed ? urgencyInfo.shortLabel : urgencyInfo.shortLabel}
                         </span>
 
                         <span className="text-[11px] font-bold tracking-wider uppercase px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-800 border border-emerald-500/25 flex items-center gap-1 shadow-xs">
@@ -509,7 +501,7 @@ export default function PatientMedicalHistory() {
                       Date & Time
                     </span>
                     <p className="font-bold text-slate-900">
-                      {new Date(selectedRecord.slotStart).toLocaleDateString("en-US", {
+                      {formatClinicDate(selectedRecord.slotStart, {
                         weekday: "long",
                         month: "short",
                         day: "numeric",
@@ -517,7 +509,7 @@ export default function PatientMedicalHistory() {
                       })}
                     </p>
                     <p className="text-[11px] text-slate-600 font-medium">
-                      {new Date(selectedRecord.slotStart).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}
+                      {formatClinicTime(selectedRecord.slotStart)} ({CLINIC_TIMEZONE_LABEL})
                     </p>
                   </div>
 
@@ -554,7 +546,9 @@ export default function PatientMedicalHistory() {
                     {selectedRecord.preVisitSummary?.chiefComplaint && (
                       <div>
                         <span className="text-[11px] font-bold text-slate-600 block mb-1">
-                          AI-Assessed Chief Complaint:
+                          {isAiSummaryFallback(selectedRecord.preVisitSummary)
+                            ? "Standard Intake Summary (AI Unavailable):"
+                            : "AI-Assessed Chief Complaint:"}
                         </span>
                         <p className="text-slate-900 font-semibold">
                           {selectedRecord.preVisitSummary.chiefComplaint}
@@ -565,7 +559,9 @@ export default function PatientMedicalHistory() {
                     {selectedRecord.preVisitSummary?.suggestedQuestions?.length > 0 && (
                       <div className="pt-2 border-t border-slate-200/60">
                         <span className="text-[11px] font-bold text-slate-700 block mb-1">
-                          Intake Screening Points:
+                          {isAiSummaryFallback(selectedRecord.preVisitSummary)
+                            ? "Standard Intake Questions:"
+                            : "Intake Screening Points:"}
                         </span>
                         <ul className="list-disc list-inside space-y-1 text-slate-600 text-xs font-medium">
                           {selectedRecord.preVisitSummary.suggestedQuestions.map((q, idx) => (
@@ -578,7 +574,9 @@ export default function PatientMedicalHistory() {
                     <div className="pt-2 border-t border-slate-200/60 text-[11px] text-teal-900 bg-teal-500/10 p-2.5 rounded-xl border border-teal-500/20 flex items-start gap-2 shadow-xs font-medium">
                       <span className="material-symbols-outlined text-[16px] text-teal-700 shrink-0">info</span>
                       <span>
-                        AI-assisted intake only — not a clinical diagnosis. The doctor remains the authoritative medical decision-maker.
+                        {isAiSummaryFallback(selectedRecord.preVisitSummary) || !getAiUrgencyInfo(selectedRecord).isAssessed
+                          ? "AI assessment was unavailable at booking; clinician assessment is authoritative."
+                          : "AI-assisted intake only — not a clinical diagnosis. The doctor remains the authoritative medical decision-maker."}
                       </span>
                     </div>
                   </div>
@@ -660,7 +658,9 @@ export default function PatientMedicalHistory() {
                     <div className="flex items-center gap-2">
                       <span className="material-symbols-outlined text-teal-700 text-[18px]">summarize</span>
                       <h3 className="font-manrope font-bold text-xs sm:text-sm text-slate-900 uppercase tracking-wider">
-                        Patient Post-Visit Summary & Instructions
+                        {isAiSummaryFallback(selectedRecord.postVisitSummary)
+                          ? "Standard Post-Visit Care Note (AI Summary Unavailable)"
+                          : "Patient Post-Visit Summary & Instructions"}
                       </h3>
                     </div>
 

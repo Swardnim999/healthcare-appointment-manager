@@ -1,6 +1,11 @@
 import { useState, useEffect } from "react";
 import { api } from "../../api";
-import { formatDoctorName, getDoctorInitials } from "../../utils/formatters";
+import {
+  formatClinicDate,
+  formatDoctorName,
+  getClinicTodayDateStr,
+  getDoctorInitials,
+} from "../../utils/formatters";
 
 export default function AdminLeaveSection({
   doctors = [],
@@ -24,7 +29,7 @@ export default function AdminLeaveSection({
   const [confirmingAction, setConfirmingAction] = useState(null); // { type: 'APPROVE' | 'REJECT', request }
   const [actionProcessing, setActionProcessing] = useState(false);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getClinicTodayDateStr();
 
   function loadLeaveRequests() {
     setLoadingRequests(true);
@@ -92,8 +97,12 @@ export default function AdminLeaveSection({
       const selectedDoc = doctors.find((d) => d.id === selectedDoctorId);
       const docName = formatDoctorName(selectedDoc?.user?.name || "Doctor");
 
+      const emailInfo = data?.integrations?.email;
+      const emailSummary = emailInfo
+        ? ` Email status: ${emailInfo.accepted || 0} accepted, ${emailInfo.queuedForRetry || 0} queued for retry, ${emailInfo.failedOrUnconfigured || 0} unconfigured/failed.`
+        : "";
       setSuccessMsg(
-        `Leave marked for ${docName} on ${leaveDate}. ${data.affectedAppointments || 0} booked appointment(s) cancelled and patients notified.`
+        `Leave marked for ${docName} on ${leaveDate}. ${data.affectedAppointments || 0} booked appointment(s) cancelled.${emailSummary}`
       );
       setLeaveDate("");
       setReason("");
@@ -146,8 +155,12 @@ export default function AdminLeaveSection({
           method: "POST",
         });
         const docName = formatDoctorName(request.doctor?.user?.name || "Doctor");
+        const emailInfo = data?.integrations?.email;
+        const emailSummary = emailInfo
+          ? ` Email status: ${emailInfo.accepted || 0} accepted, ${emailInfo.queuedForRetry || 0} queued for retry, ${emailInfo.failedOrUnconfigured || 0} unconfigured/failed.`
+          : "";
         setSuccessMsg(
-          `Leave request for ${docName} on ${request.date} approved. ${data.affectedAppointments || 0} conflicting appointment(s) cancelled and patients notified.`
+          `Leave request for ${docName} on ${request.date} approved. ${data.affectedAppointments || 0} conflicting appointment(s) cancelled.${emailSummary}`
         );
         if (onLeaveMarked) {
           onLeaveMarked();
@@ -292,7 +305,7 @@ export default function AdminLeaveSection({
                         </p>
                       )}
                       <p className="text-[10px] text-slate-400 pt-0.5 font-medium">
-                        Requested on {new Date(req.createdAt).toLocaleDateString()}
+                        Requested on {formatClinicDate(req.createdAt, { month: "short", day: "numeric", year: "numeric" })}
                       </p>
                     </div>
                   </div>

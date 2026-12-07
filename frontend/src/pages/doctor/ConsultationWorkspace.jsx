@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { api, getUser } from "../../api";
-import { formatDoctorName } from "../../utils/formatters";
+import {
+  CLINIC_TIMEZONE_LABEL,
+  formatClinicDate,
+  formatClinicTime,
+  formatDoctorName,
+} from "../../utils/formatters";
+import { getAiUrgencyInfo, isAiSummaryFallback, formatIntegrationSummary } from "../../utils/clinicalHelpers";
 import DoctorHeader from "../../components/doctor/DoctorHeader.jsx";
 
 const FREQUENCY_OPTIONS = [
@@ -211,7 +217,10 @@ export default function ConsultationWorkspace() {
       });
 
       setAppointment(res);
-      triggerToast("Consultation completed successfully! AI discharge summary generated and sent to patient.");
+      const summaryLabel = res?.postVisitSummary?._aiFailed
+        ? "Consultation completed with standard discharge care note"
+        : "Consultation completed with AI discharge summary";
+      triggerToast(formatIntegrationSummary(res?.integrations, "patient").buildToast(summaryLabel));
     } catch (err) {
       setError(err.message || "Failed to complete consultation.");
     } finally {
@@ -260,25 +269,14 @@ export default function ConsultationWorkspace() {
   const isCompleted = status === "COMPLETED";
   const isCancelled = status === "CANCELLED" || status === "CANCELLED_BY_LEAVE";
 
-  const startDate = new Date(slotStart);
-  const formattedDate = startDate.toLocaleDateString("en-US", {
+  const formattedDate = formatClinicDate(slotStart, {
     weekday: "long",
     month: "long",
     day: "numeric",
     year: "numeric",
   });
-  const formattedTime = startDate.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
-  const endTimeStr = slotEnd
-    ? new Date(slotEnd).toLocaleTimeString("en-US", {
-        hour: "numeric",
-        minute: "2-digit",
-        hour12: true,
-      })
-    : null;
+  const formattedTime = formatClinicTime(slotStart);
+  const endTimeStr = slotEnd ? formatClinicTime(slotEnd) : null;
 
   const patientInitials = patient?.name
     ? patient.name
@@ -289,11 +287,7 @@ export default function ConsultationWorkspace() {
         .toUpperCase()
     : "PT";
 
-  const urgencyPill = {
-    HIGH: "bg-red-500/15 text-red-900 border-red-500/25",
-    MEDIUM: "bg-amber-500/15 text-amber-950 border-amber-500/25",
-    LOW: "bg-emerald-500/15 text-emerald-900 border-emerald-500/25",
-  }[urgency] || "bg-white/60 text-slate-700 border-white/80";
+  const urgencyInfo = getAiUrgencyInfo(appointment);
 
   return (
     <div className="min-h-screen bg-transparent text-slate-800 antialiased flex flex-col font-sans">
@@ -392,7 +386,7 @@ export default function ConsultationWorkspace() {
             <div className="flex flex-wrap items-center sm:flex-col sm:items-end gap-2">
               <div className="flex items-center gap-1.5 text-xs text-teal-900 bg-teal-500/15 px-3 py-1.5 rounded-xl border border-teal-500/25 font-bold shadow-xs">
                 <span className="material-symbols-outlined text-[16px] text-teal-700">calendar_month</span>
-                <span>{formattedDate} · {formattedTime} {endTimeStr ? `– ${endTimeStr}` : ""}</span>
+                <span>{formattedDate} · {formattedTime} {endTimeStr ? `– ${endTimeStr}` : ""} ({CLINIC_TIMEZONE_LABEL})</span>
               </div>
 
               <div className="flex items-center gap-2">
@@ -414,16 +408,17 @@ export default function ConsultationWorkspace() {
                   </span>
                 )}
 
-                {urgency && (
-                  <span
-                    className={`inline-flex items-center gap-1 text-[11px] font-bold tracking-wide uppercase px-2.5 py-0.5 rounded-full border shadow-xs ${urgencyPill}`}
-                    title="Urgency level assessed by AI pre-visit intake"
-                  >
-                    {urgency === "HIGH" && <span className="material-symbols-outlined text-[14px]">warning</span>}
-                    {urgency === "MEDIUM" && <span className="material-symbols-outlined text-[14px]">info</span>}
-                    <span>AI-Assessed Urgency: {urgency}</span>
-                  </span>
-                )}
+                <span
+                  className={`inline-flex items-center gap-1 text-[11px] font-bold tracking-wide uppercase px-2.5 py-0.5 rounded-full border shadow-xs ${urgencyInfo.badgeClass}`}
+                  title={urgencyInfo.isAssessed
+                    ? "Urgency level assessed by AI pre-visit intake"
+                    : "AI assessment unavailable — clinician review required."}
+                >
+                  {urgencyInfo.isAssessed && urgencyInfo.urgency === "HIGH" && <span className="material-symbols-outlined text-[14px]">warning</span>}
+                  {urgencyInfo.isAssessed && urgencyInfo.urgency === "MEDIUM" && <span className="material-symbols-outlined text-[14px]">info</span>}
+                  {!urgencyInfo.isAssessed && <span className="material-symbols-outlined text-[14px]">pending</span>}
+                  <span>{urgencyInfo.fullLabel}</span>
+                </span>
               </div>
             </div>
           </div>
@@ -445,42 +440,51 @@ export default function ConsultationWorkspace() {
               </div>
             </div>
 
-            {/* AI Pre-Visit Triage Intake Box */}
-            {preVisitSummary && (
-              <div className="p-4 bg-teal-500/10 rounded-2xl border border-teal-500/20 space-y-2.5 text-xs shadow-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 font-bold text-teal-950">
-                    <span className="material-symbols-outlined text-[18px] text-teal-700">psychology</span>
-                    <span>AI Pre-Visit Intake Summary</span>
-                  </div>
-                  {urgency && (
+            {/* Pre-Visit Triage Intake Box */}
+            {preVisitSummary && (() => {
+              const isFallbackIntake = isAiSummaryFallback(preVisitSummary) || !urgencyInfo.isAssessed;
+              return (
+                <div className="p-4 bg-teal-500/10 rounded-2xl border border-teal-500/20 space-y-2.5 text-xs shadow-xs">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 font-bold text-teal-950">
+                      <span className="material-symbols-outlined text-[18px] text-teal-700">
+                        {isFallbackIntake ? "assignment" : "psychology"}
+                      </span>
+                      <span>
+                        {isFallbackIntake ? "Standard Pre-Visit Intake (AI Unavailable)" : "AI Pre-Visit Intake Summary"}
+                      </span>
+                    </div>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-teal-950 bg-teal-500/15 px-2.5 py-0.5 rounded-full border border-teal-500/25 shadow-xs">
-                      Urgency: {urgency}
+                      {urgencyInfo.isAssessed ? `Urgency: ${urgencyInfo.urgency}` : "Clinician Review Required"}
                     </span>
-                  )}
-                </div>
-
-                {preVisitSummary.suggestedQuestions?.length > 0 && (
-                  <div className="pt-1">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-teal-950 block mb-1.5">
-                      Suggested Clinical Discussion Questions:
-                    </span>
-                    <ul className="list-disc list-inside space-y-1 text-slate-800 pl-1 font-medium">
-                      {preVisitSummary.suggestedQuestions.map((q, idx) => (
-                        <li key={idx} className="leading-relaxed">
-                          {q}
-                        </li>
-                      ))}
-                    </ul>
                   </div>
-                )}
 
-                <div className="pt-2 border-t border-teal-500/20 flex items-center gap-1.5 text-[11px] text-slate-600 font-medium">
-                  <span className="material-symbols-outlined text-[14px] text-teal-600 shrink-0">info</span>
-                  <span>AI-assisted intake only — not a diagnosis. The doctor remains responsible for clinical assessment.</span>
+                  {preVisitSummary.suggestedQuestions?.length > 0 && (
+                    <div className="pt-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-teal-950 block mb-1.5">
+                        {isFallbackIntake ? "Standard Intake Questions:" : "Suggested Clinical Discussion Questions:"}
+                      </span>
+                      <ul className="list-disc list-inside space-y-1 text-slate-800 pl-1 font-medium">
+                        {preVisitSummary.suggestedQuestions.map((q, idx) => (
+                          <li key={idx} className="leading-relaxed">
+                            {q}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-teal-500/20 flex items-center gap-1.5 text-[11px] text-slate-600 font-medium">
+                    <span className="material-symbols-outlined text-[14px] text-teal-600 shrink-0">info</span>
+                    <span>
+                      {isFallbackIntake
+                        ? "AI assessment unavailable — clinician review required. The doctor determines clinical priority and care."
+                        : "AI-assisted intake only — not a diagnosis. The doctor remains responsible for clinical assessment."}
+                    </span>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Patient Longitudinal Medical History Panel */}
             <div className="p-4 bg-white/50 backdrop-blur-md rounded-2xl border border-white/80 space-y-3 shadow-xs">
@@ -523,7 +527,7 @@ export default function ConsultationWorkspace() {
                     <div className="space-y-2.5">
                       {patientHistory.map((hist) => {
                         const isExpanded = expandedHistoryId === hist.id;
-                        const visitDate = new Date(hist.slotStart).toLocaleDateString("en-US", {
+                        const visitDate = formatClinicDate(hist.slotStart, {
                           month: "short",
                           day: "numeric",
                           year: "numeric",
@@ -819,13 +823,17 @@ export default function ConsultationWorkspace() {
           </div>
         </div>
 
-        {/* Section: Completed Post-Visit AI Summary (Visible when COMPLETED) */}
+        {/* Section: Completed Post-Visit Summary (Visible when COMPLETED) */}
         {isCompleted && postVisitSummary && (
           <div className="vitalis-glass-card rounded-3xl p-5 sm:p-6 space-y-3 shadow-sm">
             <div className="flex items-center gap-2 text-teal-950">
-              <span className="material-symbols-outlined text-[22px] text-teal-700">auto_awesome</span>
+              <span className="material-symbols-outlined text-[22px] text-teal-700">
+                {isAiSummaryFallback(postVisitSummary) ? "description" : "auto_awesome"}
+              </span>
               <h2 className="font-manrope font-bold text-base text-slate-900">
-                AI Post-Visit Summary & Patient Discharge Note
+                {isAiSummaryFallback(postVisitSummary)
+                  ? "Standard Post-Visit Care Note (AI Summary Unavailable)"
+                  : "AI Post-Visit Summary & Patient Discharge Note"}
               </h2>
             </div>
 

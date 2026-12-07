@@ -1,4 +1,6 @@
 import "dotenv/config";
+import { getClinicTimezone, isValidTimeZone } from "../utils/timezone.js";
+import { getGeminiModel } from "../services/llm.js";
 
 /**
  * Validates production environment variables at startup.
@@ -29,6 +31,12 @@ export function validateEnv() {
     errors.push("FRONTEND_URL is required in production for CORS security");
   }
 
+  // Validate CLINIC_TIMEZONE if explicitly configured
+  const rawClinicTz = process.env.CLINIC_TIMEZONE?.trim();
+  if (rawClinicTz && !isValidTimeZone(rawClinicTz)) {
+    errors.push(`CLINIC_TIMEZONE '${rawClinicTz}' is not a valid IANA timezone`);
+  }
+
   // Report validation outcome
   if (errors.length > 0) {
     const errorSummary = `Configuration Validation Failed (${errors.length} error${errors.length > 1 ? "s" : ""}):\n - ${errors.join("\n - ")}`;
@@ -47,8 +55,10 @@ export function validateEnv() {
     databaseConfigured: Boolean(process.env.DATABASE_URL),
     jwtConfigured: Boolean(process.env.JWT_SECRET),
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiModel: getGeminiModel(),
     emailConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER),
     googleOAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
+    clinicTimezone: getClinicTimezone(),
   };
 }
 
@@ -59,7 +69,9 @@ export function getSanitizedConfig() {
     databaseConfigured: Boolean(process.env.DATABASE_URL),
     jwtConfigured: Boolean(process.env.JWT_SECRET),
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiModel: getGeminiModel(),
     emailConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER),
     googleOAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
+    clinicTimezone: getClinicTimezone(),
   };
 }

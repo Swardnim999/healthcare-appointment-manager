@@ -1,6 +1,6 @@
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer, getTestFixtures, resetDatabase } from './helpers.js';
+import { startTestServer, getTestFixtures, resetDatabase, getFutureClinicDateStr } from './helpers.js';
 import prisma from '../src/utils/db.js';
 import { getDoctorScheduleSlots } from '../src/routes/doctors.js';
 
@@ -25,12 +25,12 @@ describe('Phase 4: Leave Management Tests', () => {
   });
 
   it('cancels affected booked appointments, invalidates held slots, and notifies patients', async () => {
-    const leaveDate = '2026-11-23'; // Monday
+    const leaveDate = getFutureClinicDateStr(1, 7); // Future Monday
     const slots = getDoctorScheduleSlots(fixtures.doctor, leaveDate);
     const slotA = slots[0];
     const slotB = slots[1];
 
-    const unrelatedDate = '2026-11-24'; // Tuesday
+    const unrelatedDate = getFutureClinicDateStr(2, 7); // Future Tuesday
     const unrelatedSlots = getDoctorScheduleSlots(fixtures.doctor, unrelatedDate);
     const unrelatedSlot = unrelatedSlots[0];
 

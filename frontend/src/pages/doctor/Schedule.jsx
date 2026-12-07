@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, getUser } from "../../api";
-import { formatDoctorName } from "../../utils/formatters";
+import { formatClinicDate, formatDoctorName } from "../../utils/formatters";
 import DoctorHeader from "../../components/doctor/DoctorHeader.jsx";
 import DoctorEditScheduleModal from "../../components/doctor/DoctorEditScheduleModal.jsx";
 import DoctorRequestLeaveModal from "../../components/doctor/DoctorRequestLeaveModal.jsx";
@@ -60,7 +60,7 @@ export default function DoctorSchedule() {
 
   async function connectCalendar() {
     try {
-      const data = await api("/calendar/auth-url");
+      const data = await api("/calendar/oauth/url");
       if (data.url) {
         window.location.href = data.url;
       }
@@ -386,8 +386,8 @@ export default function DoctorSchedule() {
                             )}
                           </div>
                           <p className="text-[11px] text-slate-500 font-medium">
-                            Requested on {new Date(req.createdAt).toLocaleDateString()}
-                            {req.reviewedAt && ` • Reviewed on ${new Date(req.reviewedAt).toLocaleDateString()}`}
+                            Requested on {formatClinicDate(req.createdAt, { month: "short", day: "numeric", year: "numeric" })}
+                            {req.reviewedAt && ` • Reviewed on ${formatClinicDate(req.reviewedAt, { month: "short", day: "numeric", year: "numeric" })}`}
                           </p>
                         </div>
 

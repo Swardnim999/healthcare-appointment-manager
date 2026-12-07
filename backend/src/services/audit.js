@@ -129,7 +129,8 @@ export function sanitizeAuditMetadata(input, depth = 0) {
 
 /**
  * Authoritative audit event recorder.
- * Guarantees append-only immutable logging with zero secret leakage.
+ * Records application-level append-only audit events (no update/delete routes exposed in API)
+ * with automated credential/secret redaction.
  * Captures actor identity, IP, user-agent, target resource, and sanitized metadata.
  */
 export async function recordAuditEvent({
@@ -394,14 +395,14 @@ export async function getAuditLogs({
   if (search && typeof search === "string" && search.trim()) {
     const q = search.trim();
     where.OR = [
-      { action: { contains: q } },
-      { category: { contains: q } },
-      { actorRole: { contains: q } },
-      { resourceType: { contains: q } },
-      { resourceId: { contains: q } },
-      { ipAddress: { contains: q } },
-      { actor: { name: { contains: q } } },
-      { actor: { email: { contains: q } } },
+      { action: { contains: q, mode: "insensitive" } },
+      { category: { contains: q, mode: "insensitive" } },
+      { actorRole: { contains: q, mode: "insensitive" } },
+      { resourceType: { contains: q, mode: "insensitive" } },
+      { resourceId: { contains: q, mode: "insensitive" } },
+      { ipAddress: { contains: q, mode: "insensitive" } },
+      { actor: { name: { contains: q, mode: "insensitive" } } },
+      { actor: { email: { contains: q, mode: "insensitive" } } },
     ];
   }
 
@@ -430,7 +431,27 @@ export async function getAuditLogs({
 }
 
 /**
- * Calculates aggregate security statistics and 24-hour compliance metrics.
+ * Shared filter defining flagged security-related incidents (excludes ordinary failed password attempts
+ * so failed login counts and security incident counts remain cleanly separated).
+ */
+export const FLAGGED_SECURITY_WHERE = {
+  OR: [
+    { category: AuditCategory.SECURITY },
+    {
+      action: {
+        in: [
+          AuditAction.AUTHORIZATION_DENIED,
+          AuditAction.CLINICAL_RECORD_ACCESS_DENIED,
+          AuditAction.SECURITY_ALERT,
+          AuditAction.RATE_LIMITED,
+        ],
+      },
+    },
+  ],
+};
+
+/**
+ * Calculates aggregate security statistics and 24-hour metrics with consistent definitions.
  */
 export async function getAuditStatistics() {
   const now = new Date();
@@ -441,6 +462,7 @@ export async function getAuditStatistics() {
     totalEvents,
     successfulEvents,
     failedEvents,
+    failedLoginAttempts,
     securityEvents,
     authorizationFailures,
     clinicalRecordAccesses,
@@ -452,20 +474,19 @@ export async function getAuditStatistics() {
     prisma.auditLog.count(),
     prisma.auditLog.count({ where: { success: true } }),
     prisma.auditLog.count({ where: { success: false } }),
-    prisma.auditLog.count({ where: { category: AuditCategory.SECURITY } }),
+    prisma.auditLog.count({
+      where: {
+        action: { in: [AuditAction.LOGIN_FAILURE, AuditAction.GOOGLE_LOGIN_FAILURE] },
+      },
+    }),
+    prisma.auditLog.count({ where: FLAGGED_SECURITY_WHERE }),
     prisma.auditLog.count({ where: { action: AuditAction.AUTHORIZATION_DENIED } }),
     prisma.auditLog.count({ where: { category: AuditCategory.CLINICAL_RECORD } }),
     prisma.auditLog.count({ where: { category: AuditCategory.ADMIN } }),
     prisma.auditLog.count({ where: { createdAt: { gte: twentyFourHoursAgo } } }),
     prisma.auditLog.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
     prisma.auditLog.findMany({
-      where: {
-        OR: [
-          { category: AuditCategory.SECURITY },
-          { action: AuditAction.AUTHORIZATION_DENIED },
-          { success: false },
-        ],
-      },
+      where: FLAGGED_SECURITY_WHERE,
       include: { actor: { select: { id: true, name: true, email: true } } },
       orderBy: { createdAt: "desc" },
       take: 5,
@@ -476,7 +497,9 @@ export async function getAuditStatistics() {
     totalEvents,
     successfulEvents,
     failedEvents,
+    failedLoginAttempts,
     securityEvents,
+    flaggedSecurityEvents: securityEvents,
     authorizationFailures,
     clinicalRecordAccesses,
     adminActions,

@@ -1,6 +1,6 @@
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer, getTestFixtures, resetDatabase } from './helpers.js';
+import { startTestServer, getTestFixtures, resetDatabase, getFutureClinicDateStr } from './helpers.js';
 import prisma from '../src/utils/db.js';
 import {
   createNotificationOnce,
@@ -226,7 +226,7 @@ describe('Phase 3: Production Notification & Event System', () => {
   });
 
   it('9. Business Event: Appointment Booking creates notifications for Patient & Doctor', async () => {
-    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, '2026-11-16');
+    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
     const slotA = mondaySlots[0];
 
     // 1. Hold slot
@@ -273,7 +273,7 @@ describe('Phase 3: Production Notification & Event System', () => {
   });
 
   it('10. Business Event: Rescheduling appointment creates notifications for Patient & Doctor', async () => {
-    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, '2026-11-16');
+    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
     const slotA = mondaySlots[0];
     const slotB = mondaySlots[1];
 
@@ -341,6 +341,7 @@ describe('Phase 3: Production Notification & Event System', () => {
   });
 
   it('12. Business Event: Doctor Leave Request creates notifications for Admin & Doctor', async () => {
+    const futureDate = getFutureClinicDateStr(1, 14);
     const res = await fetch(`${testEnv.baseUrl}/doctors/me/leave-requests`, {
       method: 'POST',
       headers: {
@@ -348,7 +349,7 @@ describe('Phase 3: Production Notification & Event System', () => {
         Authorization: `Bearer ${fixtures.doctor.token}`,
       },
       body: JSON.stringify({
-        date: '2026-09-14',
+        date: futureDate,
         reason: 'Attending cardiology conference',
       }),
     });

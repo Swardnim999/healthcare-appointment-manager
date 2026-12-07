@@ -3,6 +3,7 @@ import { useNavigate, Link } from "react-router-dom";
 import { api, getUser, logout } from "../../api";
 import Header from "../../components/Header.jsx";
 import MobileBottomNav from "../../components/MobileBottomNav.jsx";
+import { extractClassifiedMedications, splitBookedAppointments } from "../../utils/clinicalHelpers";
 
 export default function PatientProfile() {
   const navigate = useNavigate();
@@ -59,15 +60,12 @@ export default function PatientProfile() {
 
   const totalAppts = appointments.length;
   const completedAppts = appointments.filter((a) => a.status === "COMPLETED").length;
-  const upcomingAppts = appointments.filter((a) => a.status === "BOOKED").length;
+  const { activeUpcoming, overdue } = splitBookedAppointments(appointments);
+  const upcomingAppts = activeUpcoming.length;
+  const overdueAppts = overdue.length;
 
-  // Active prescriptions count
-  let prescriptionCount = 0;
-  appointments.forEach((a) => {
-    if (a.status === "COMPLETED" && Array.isArray(a.prescription)) {
-      prescriptionCount += a.prescription.length;
-    }
-  });
+  // Active prescriptions count (excludes expired/ended regimens)
+  const prescriptionCount = extractClassifiedMedications(appointments).active.length;
 
   return (
     <div className="min-h-screen bg-transparent text-slate-800 antialiased flex flex-col font-sans">
@@ -160,6 +158,11 @@ export default function PatientProfile() {
                 <p className="font-manrope font-extrabold text-xl sm:text-2xl text-sky-900 mt-1">
                   {upcomingAppts}
                 </p>
+                {overdueAppts > 0 && (
+                  <span className="text-[10px] font-semibold text-amber-800 block mt-0.5">
+                    {overdueAppts} past uncompleted
+                  </span>
+                )}
               </div>
 
               <div className="p-4 bg-emerald-500/10 backdrop-blur-md rounded-2xl border border-emerald-500/20 shadow-xs">
@@ -173,7 +176,7 @@ export default function PatientProfile() {
 
               <div className="p-4 bg-teal-500/10 backdrop-blur-md rounded-2xl border border-teal-500/20 shadow-xs">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-teal-800 block">
-                  Prescriptions
+                  Active Prescriptions
                 </span>
                 <p className="font-manrope font-extrabold text-xl sm:text-2xl text-teal-900 mt-1">
                   {prescriptionCount}

@@ -1,7 +1,8 @@
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer, getTestFixtures, resetDatabase } from './helpers.js';
+import { startTestServer, getTestFixtures, resetDatabase, getFutureClinicDateStr } from './helpers.js';
 import prisma from '../src/utils/db.js';
+import { getDoctorScheduleSlots } from '../src/routes/doctors.js';
 
 describe('Phase 4: Booking & Concurrency Tests', () => {
   let serverInstance;
@@ -24,7 +25,8 @@ describe('Phase 4: Booking & Concurrency Tests', () => {
   });
 
   it('handles simultaneous concurrent holds for the same slot (exactly 1 wins, other gets 409)', async () => {
-    const targetSlot = new Date('2026-11-09T03:30:00.000Z').toISOString();
+    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
+    const targetSlot = mondaySlots[0].toISOString();
 
     const [res1, res2] = await Promise.all([
       fetch(`${baseUrl}/appointments/hold`, {
@@ -44,7 +46,8 @@ describe('Phase 4: Booking & Concurrency Tests', () => {
   });
 
   it('prevents double-booking on active HELD and BOOKED slots', async () => {
-    const slot = new Date('2026-11-09T04:00:00.000Z').toISOString();
+    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
+    const slot = mondaySlots[1].toISOString();
 
     // Patient 1 holds
     const holdRes = await fetch(`${baseUrl}/appointments/hold`, {
@@ -81,7 +84,8 @@ describe('Phase 4: Booking & Concurrency Tests', () => {
   });
 
   it('allows re-holding an expired hold', async () => {
-    const slot = new Date('2026-11-09T04:30:00.000Z');
+    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
+    const slot = mondaySlots[2];
 
     // Create an expired hold in DB
     await prisma.appointment.create({
@@ -105,7 +109,8 @@ describe('Phase 4: Booking & Concurrency Tests', () => {
   });
 
   it('allows re-holding a CANCELLED appointment slot', async () => {
-    const slot = new Date('2026-11-09T05:00:00.000Z');
+    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
+    const slot = mondaySlots[3];
 
     // Create a cancelled appointment
     await prisma.appointment.create({
@@ -128,7 +133,8 @@ describe('Phase 4: Booking & Concurrency Tests', () => {
   });
 
   it('prevents re-booking or holding a COMPLETED appointment slot (409)', async () => {
-    const slot = new Date('2026-11-09T05:30:00.000Z');
+    const mondaySlots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
+    const slot = mondaySlots[4];
 
     await prisma.appointment.create({
       data: {
@@ -149,8 +155,9 @@ describe('Phase 4: Booking & Concurrency Tests', () => {
   });
 
   it('blocks booking and confirmation when doctor is on leave', async () => {
-    const leaveDate = '2026-11-10';
-    const slot = new Date('2026-11-10T03:30:00.000Z');
+    const leaveDate = getFutureClinicDateStr(2, 7);
+    const tuesdaySlots = getDoctorScheduleSlots(fixtures.doctor, leaveDate);
+    const slot = tuesdaySlots[0];
 
     // Hold the slot before leave is recorded
     const holdRes = await fetch(`${baseUrl}/appointments/hold`, {
