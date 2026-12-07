@@ -118,7 +118,7 @@ healthcare-appointment-manager/
 ## Local Development Setup
 
 ### Prerequisites
-- Node.js 18+ (verified on Node.js 20 in CI / Node.js 24 locally) and npm 9+
+- Node.js 22+ (verified on Node.js 24 locally and in CI) and npm 9+
 - PostgreSQL 14+ (local PostgreSQL or Supabase PostgreSQL)
 
 ### 1. Backend Setup
