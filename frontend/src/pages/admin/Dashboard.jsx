@@ -11,6 +11,8 @@ import AdminAppointmentCard from "../../components/admin/AdminAppointmentCard.js
 import AdminViewAppointmentModal from "../../components/admin/AdminViewAppointmentModal.jsx";
 import AdminRescheduleModal from "../../components/admin/AdminRescheduleModal.jsx";
 import AdminCancelModal from "../../components/admin/AdminCancelModal.jsx";
+import { formatClinicDate, getClinicDateKey } from "../../utils/formatters";
+import { classifyAppointmentTemporal, formatIntegrationSummary } from "../../utils/clinicalHelpers";
 
 export default function AdminDashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -115,15 +117,20 @@ export default function AdminDashboard() {
 
   // Filtered Appointments
   const filteredAppointments = appointments.filter((appt) => {
+    const temporal = classifyAppointmentTemporal(appt);
     if (apptDoctorFilter !== "ALL" && appt.doctorId !== apptDoctorFilter) {
       return false;
     }
-    if (apptStatusFilter !== "ALL" && appt.status !== apptStatusFilter) {
+    if (apptStatusFilter === "ACTIVE") {
+      if (temporal !== "UPCOMING" && temporal !== "ONGOING") return false;
+    } else if (apptStatusFilter === "OVERDUE") {
+      if (temporal !== "OVERDUE") return false;
+    } else if (apptStatusFilter !== "ALL" && appt.status !== apptStatusFilter) {
       return false;
     }
     if (apptDateFilter) {
-      const apptDateIso = new Date(appt.slotStart).toISOString().slice(0, 10);
-      if (apptDateIso !== apptDateFilter) return false;
+      const apptDateClinic = getClinicDateKey(appt.slotStart);
+      if (apptDateClinic !== apptDateFilter) return false;
     }
     if (apptSearch.trim()) {
       const q = apptSearch.toLowerCase().trim();
@@ -139,7 +146,7 @@ export default function AdminDashboard() {
     return true;
   });
 
-  const currentDateFormatted = new Date().toLocaleDateString("en-US", {
+  const currentDateFormatted = formatClinicDate(new Date(), {
     weekday: "long",
     month: "long",
     day: "numeric",
@@ -334,7 +341,7 @@ export default function AdminDashboard() {
                     Security & Audit
                   </h3>
                   <p className="text-xs text-slate-600 leading-relaxed font-medium">
-                    Inspect immutable compliance audit logs, track clinical record access, and audit authentication security events.
+                    Inspect application compliance audit logs, track clinical record access, and audit authentication security events.
                   </p>
                 </div>
 
@@ -462,7 +469,7 @@ export default function AdminDashboard() {
             <div className="vitalis-glass-card rounded-3xl p-4 sm:p-5 space-y-4 shadow-sm">
               {/* Status Pills */}
               <div className="flex items-center gap-1.5 p-1 bg-white/40 backdrop-blur-md rounded-2xl border border-white/60 overflow-x-auto">
-                {["ALL", "BOOKED", "COMPLETED", "CANCELLED", "CANCELLED_BY_LEAVE"].map((st) => (
+                {["ALL", "ACTIVE", "OVERDUE", "COMPLETED", "CANCELLED", "CANCELLED_BY_LEAVE"].map((st) => (
                   <button
                     key={st}
                     type="button"
@@ -476,8 +483,10 @@ export default function AdminDashboard() {
                     <span>
                       {st === "ALL"
                         ? `All Visits (${appointments.length})`
-                        : st === "BOOKED"
+                        : st === "ACTIVE"
                         ? "Active Queue"
+                        : st === "OVERDUE"
+                        ? "Overdue (Uncompleted)"
                         : st === "COMPLETED"
                         ? "Completed"
                         : st === "CANCELLED"
@@ -620,8 +629,8 @@ export default function AdminDashboard() {
       {reschedulingAppt && (
         <AdminRescheduleModal
           appointment={reschedulingAppt}
-          onRescheduled={() => {
-            setSuccessToast("Appointment rescheduled successfully!");
+          onRescheduled={(res) => {
+            setSuccessToast(formatIntegrationSummary(res?.integrations, "patient").buildToast("Appointment rescheduled"));
             loadAllData();
           }}
           onClose={() => setReschedulingAppt(null)}
@@ -632,8 +641,8 @@ export default function AdminDashboard() {
       {cancellingAppt && (
         <AdminCancelModal
           appointment={cancellingAppt}
-          onCancelled={() => {
-            setSuccessToast("Appointment cancelled successfully!");
+          onCancelled={(res) => {
+            setSuccessToast(formatIntegrationSummary(res?.integrations, "patient").buildToast("Appointment cancelled"));
             loadAllData();
           }}
           onClose={() => setCancellingAppt(null)}

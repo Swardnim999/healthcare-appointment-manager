@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { CLINIC_TIMEZONE_LABEL, formatClinicDate, formatClinicTime } from "../../utils/formatters";
 
 export default function DoctorCancelModal({
   appointment,
@@ -24,18 +25,8 @@ export default function DoctorCancelModal({
   if (!appointment) return null;
 
   const { patient, slotStart } = appointment;
-  const startDate = new Date(slotStart);
-  const formattedDate = startDate.toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  const formattedTime = startDate.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
+  const formattedDate = formatClinicDate(slotStart);
+  const formattedTime = `${formatClinicTime(slotStart)} (${CLINIC_TIMEZONE_LABEL})`;
 
   const patientInitials = patient?.name
     ? patient.name
@@ -119,7 +110,7 @@ export default function DoctorCancelModal({
                 Patient Notification & Slot Release
               </h4>
               <p className="text-slate-600 mt-1 font-medium">
-                Cancelling will permanently release this appointment slot. An automated cancellation notification will be emailed to <strong className="text-slate-900">{patient?.email}</strong>, and all associated Google Calendar events will be removed.
+                Cancelling will permanently release this appointment slot. The system will attempt to notify <strong className="text-slate-900">{patient?.email}</strong> via email and remove connected Google Calendar events if synchronized.
               </p>
             </div>
           </div>

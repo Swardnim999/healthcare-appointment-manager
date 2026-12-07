@@ -1,0 +1,91 @@
+name: Vitalis Health CI
+
+on:
+  push:
+    branches: [main, fix/phase2-booking-correctness-security]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    name: Backend Test Suite (Isolated Postgres)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
+          POSTGRES_DB: vitalis_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Generate Prisma client and deploy schema to isolated vitalis_test schema
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql://postgres:ci_postgres_password@127.0.0.1:5432/vitalis_ci?schema=vitalis_test
+          DIRECT_URL: postgresql://postgres:ci_postgres_password@127.0.0.1:5432/vitalis_ci?schema=vitalis_test
+        run: |
+          npx prisma generate
+          npx prisma migrate deploy
+
+      - name: Run sequential backend tests against isolated vitalis_test schema
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgresql://postgres:ci_postgres_password@127.0.0.1:5432/vitalis_ci?schema=public
+          DIRECT_URL: postgresql://postgres:ci_postgres_password@127.0.0.1:5432/vitalis_ci?schema=public
+          JWT_SECRET: ci-only-test-jwt-secret-key-at-least-32-chars
+          FRONTEND_URL: http://localhost:5173
+          CLINIC_TIMEZONE: Asia/Kolkata
+          GOOGLE_CLIENT_ID: ci-mock-google-client-id
+          GOOGLE_CLIENT_SECRET: ci-mock-google-client-secret
+          GOOGLE_REDIRECT_URI: http://localhost:5000/api/calendar/oauth/callback
+        run: npm test
+
+  frontend-build:
+    name: Frontend Production Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build production bundle
+        working-directory: frontend
+        env:
+          VITE_API_URL: http://localhost:5000/api
+          VITE_CLINIC_TIMEZONE: Asia/Kolkata
+        run: npm run build

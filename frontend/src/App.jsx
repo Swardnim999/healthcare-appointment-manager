@@ -1,5 +1,12 @@
-import { Routes, Route, Navigate, useNavigate } from "react-router-dom";
-import { getUser, logout } from "./api";
+import { useEffect } from "react";
+import { Routes, Route, Navigate, useNavigate, useLocation } from "react-router-dom";
+import {
+  getValidSession,
+  logout,
+  SESSION_EXPIRED_MESSAGE,
+  setSessionExpiredHandler,
+  setSessionExpiredMessage,
+} from "./api";
 
 import Login from "./pages/Login.jsx";
 import Register from "./pages/Register.jsx";
@@ -17,16 +24,22 @@ import AdminDashboard from "./pages/admin/Dashboard.jsx";
 import AdminAuditCenter from "./pages/admin/AuditCenter.jsx";
 
 function Protected({ role, children }) {
-  const user = getUser();
-  if (!user) return <Navigate to="/login" replace />;
-  if (role && user.role !== role) return <Navigate to="/" replace />;
+  const session = getValidSession();
+  if (!session.valid) {
+    if (session.expired) {
+      setSessionExpiredMessage(SESSION_EXPIRED_MESSAGE);
+    }
+    return <Navigate to="/login" state={session.expired ? { sessionExpired: true } : undefined} replace />;
+  }
+  if (role && session.user.role !== role) return <Navigate to="/" replace />;
   return children;
 }
 
 function Nav() {
-  const user = getUser();
+  const session = getValidSession();
   const navigate = useNavigate();
-  if (!user) return null;
+  if (!session.valid || !session.user) return null;
+  const { user } = session;
   // Patient, Doctor, and Admin routes use specialized VITALIS Health headers
   if (user.role === "PATIENT" || user.role === "DOCTOR" || user.role === "ADMIN") return null;
   return (
@@ -46,8 +59,14 @@ function Nav() {
 }
 
 function Home() {
-  const user = getUser();
-  if (!user) return <Navigate to="/login" replace />;
+  const session = getValidSession();
+  if (!session.valid) {
+    if (session.expired) {
+      setSessionExpiredMessage(SESSION_EXPIRED_MESSAGE);
+    }
+    return <Navigate to="/login" state={session.expired ? { sessionExpired: true } : undefined} replace />;
+  }
+  const { user } = session;
   if (user.role === "PATIENT") return <Navigate to="/patient" replace />;
   if (user.role === "DOCTOR") return <Navigate to="/doctor" replace />;
   if (user.role === "ADMIN") return <Navigate to="/admin" replace />;
@@ -55,6 +74,18 @@ function Home() {
 }
 
 export default function App() {
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  useEffect(() => {
+    return setSessionExpiredHandler((message) => {
+      setSessionExpiredMessage(message);
+      if (!["/login", "/register", "/verify-email"].includes(location.pathname)) {
+        navigate("/login", { replace: true, state: { sessionExpired: true, message } });
+      }
+    });
+  }, [navigate, location.pathname]);
+
   return (
     <div className="min-h-screen relative bg-gradient-to-br from-sky-50/80 via-blue-50/50 to-teal-50/70 font-sans text-slate-900 selection:bg-teal-500/20 selection:text-teal-900">
       {/* Subtle Vitalis Clinical Ambient Glows */}

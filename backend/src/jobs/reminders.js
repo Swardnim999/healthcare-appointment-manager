@@ -3,6 +3,11 @@ import prisma from "../utils/db.js";
 import { sendEmail, retryFailedEmails, getTransporter } from "../services/email.js";
 import { formatDoctorDisplayName } from "../utils/formatters.js";
 import { createNotificationOnce, NotificationType } from "../services/notifications.js";
+import { formatClinicDateTime } from "../utils/timezone.js";
+import {
+  getMedicationReminderStalenessMs,
+  shouldDispatchMedicationReminder,
+} from "../utils/medications.js";
 
 let scheduledTask = null;
 
@@ -29,13 +34,35 @@ export function stopBackgroundJobs() {
 }
 
 export async function sendDueMedicationReminders() {
+  const now = new Date();
+  const maxStalenessMs = getMedicationReminderStalenessMs();
+  const staleCutoff = new Date(now.getTime() - maxStalenessMs);
+
+  // Only inspect unsent reminders within the active staleness window (never mark stale/expired rows sent: true)
   const due = await prisma.medicationReminder.findMany({
-    where: { sent: false, scheduledAt: { lte: new Date() } },
+    where: {
+      sent: false,
+      scheduledAt: {
+        gt: staleCutoff,
+        lte: now,
+      },
+    },
     include: { appointment: { include: { patient: true } } },
   });
 
   for (const reminder of due) {
     if (!reminder.appointment?.patient?.email) continue;
+
+    const eligibility = shouldDispatchMedicationReminder({
+      reminder,
+      appointment: reminder.appointment,
+      now,
+      maxStalenessMs,
+    });
+    if (!eligibility.allowed) {
+      // Leave sent: false so expired/stale reminders are neither dispatched nor falsely recorded as delivered
+      continue;
+    }
 
     // Atomically claim this reminder to ensure idempotency under concurrent/repeated executions
     const claimed = await prisma.medicationReminder.updateMany({
@@ -108,7 +135,7 @@ export async function sendDueAppointmentReminders() {
     if (!appt.patient?.email) continue;
 
     let claimedLog = null;
-    const when = appt.slotStart.toLocaleString();
+    const when = formatClinicDateTime(appt.slotStart);
     const doctorDisplayName = formatDoctorDisplayName(appt.doctor.user.name);
     const subject = "Upcoming Appointment Reminder (24 Hours)";
     const text = `Reminder: You have an upcoming appointment with ${doctorDisplayName} on ${when}. Please arrive 10 minutes early.`;

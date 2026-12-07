@@ -344,4 +344,81 @@ describe("Phase 2: Patient Medical History & Clinical Records Tests", () => {
     assert.strictEqual(data.records[0].prescription[1].drug, "Probiotic Capsule");
     assert.strictEqual(data.records[0].prescription[2].drug, "Paracetamol");
   });
+
+  test("11. Doctor with only HELD or CANCELLED appointment CANNOT access patient medical history (403 Forbidden)", async () => {
+    const pastDate = new Date(Date.now() - 86400000);
+    const futureDate = new Date(Date.now() + 86400000);
+
+    // Completed history belongs to Doctor 1
+    await prisma.appointment.create({
+      data: {
+        doctorId: fixtures.doctor.id,
+        patientId: fixtures.patient1.id,
+        slotStart: pastDate,
+        slotEnd: new Date(pastDate.getTime() + 30 * 60000),
+        status: "COMPLETED",
+        clinicalNotes: "Confidential record with Dr. Rao",
+      },
+    });
+
+    // Doctor 2 has a temporary HELD slot and a CANCELLED slot with Patient 1
+    await prisma.appointment.create({
+      data: {
+        doctorId: fixtures.doctor2.id,
+        patientId: fixtures.patient1.id,
+        slotStart: futureDate,
+        slotEnd: new Date(futureDate.getTime() + 30 * 60000),
+        status: "HELD",
+        holdExpiresAt: new Date(Date.now() + 300000),
+      },
+    });
+
+    await prisma.appointment.create({
+      data: {
+        doctorId: fixtures.doctor2.id,
+        patientId: fixtures.patient1.id,
+        slotStart: new Date(futureDate.getTime() + 3600000),
+        slotEnd: new Date(futureDate.getTime() + 5400000),
+        status: "CANCELLED",
+      },
+    });
+
+    const res = await fetch(`${serverCtx.baseUrl}/medical-history/patient/${fixtures.patient1.id}`, {
+      headers: { Authorization: `Bearer ${fixtures.doctor2.token}` },
+    });
+    assert.strictEqual(res.status, 403);
+  });
+
+  test("12. Doctor with active BOOKED appointment CAN access patient medical history (200 OK)", async () => {
+    const pastDate = new Date(Date.now() - 86400000);
+    const futureDate = new Date(Date.now() + 86400000);
+
+    await prisma.appointment.create({
+      data: {
+        doctorId: fixtures.doctor.id,
+        patientId: fixtures.patient1.id,
+        slotStart: pastDate,
+        slotEnd: new Date(pastDate.getTime() + 30 * 60000),
+        status: "COMPLETED",
+        clinicalNotes: "Prior visit notes",
+      },
+    });
+
+    await prisma.appointment.create({
+      data: {
+        doctorId: fixtures.doctor2.id,
+        patientId: fixtures.patient1.id,
+        slotStart: futureDate,
+        slotEnd: new Date(futureDate.getTime() + 30 * 60000),
+        status: "BOOKED",
+      },
+    });
+
+    const res = await fetch(`${serverCtx.baseUrl}/medical-history/patient/${fixtures.patient1.id}`, {
+      headers: { Authorization: `Bearer ${fixtures.doctor2.token}` },
+    });
+    assert.strictEqual(res.status, 200);
+    const data = await res.json();
+    assert.strictEqual(data.summary.totalVisits, 1);
+  });
 });

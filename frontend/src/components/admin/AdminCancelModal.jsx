@@ -1,6 +1,11 @@
 import { useState, useEffect } from "react";
 import { api } from "../../api";
-import { formatDoctorName } from "../../utils/formatters";
+import {
+  CLINIC_TIMEZONE_LABEL,
+  formatClinicDate,
+  formatClinicTime,
+  formatDoctorName,
+} from "../../utils/formatters";
 
 export default function AdminCancelModal({
   appointment,
@@ -25,18 +30,8 @@ export default function AdminCancelModal({
   if (!appointment) return null;
 
   const { patient, doctor, slotStart } = appointment;
-  const startDate = new Date(slotStart);
-  const formattedDate = startDate.toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  const formattedTime = startDate.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
+  const formattedDate = formatClinicDate(slotStart);
+  const formattedTime = `${formatClinicTime(slotStart)} (${CLINIC_TIMEZONE_LABEL})`;
 
   const patientInitials = patient?.name
     ? patient.name
@@ -53,12 +48,12 @@ export default function AdminCancelModal({
     setCancelling(true);
     setError("");
     try {
-      await api(`/appointments/${appointment.id}/cancel`, {
+      const res = await api(`/appointments/${appointment.id}/cancel`, {
         method: "POST",
       });
 
       if (onCancelled) {
-        onCancelled();
+        onCancelled(res);
       }
       onClose();
     } catch (err) {
@@ -146,7 +141,7 @@ export default function AdminCancelModal({
                 Slot Release & Notification Protocol
               </h4>
               <p className="text-red-950/80 mt-1">
-                Cancelling will permanently release this appointment slot. Automated email notifications will be sent to both patient (<strong className="text-red-950 font-bold">{patient?.email}</strong>) and doctor, and all associated Google Calendar events will be removed.
+                Cancelling will permanently release this appointment slot. The system will attempt to notify patient (<strong className="text-red-950 font-bold">{patient?.email}</strong>) and doctor via email and remove connected Google Calendar events if synchronized.
               </p>
             </div>
           </div>

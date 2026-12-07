@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import { CLINIC_TIMEZONE_LABEL, formatClinicDate, formatClinicTime } from "../../utils/formatters";
+import { getAiUrgencyInfo, isAiSummaryFallback } from "../../utils/clinicalHelpers";
 
 export default function DoctorCompletedVisitModal({ appointment, onClose }) {
   useEffect(() => {
@@ -17,20 +19,11 @@ export default function DoctorCompletedVisitModal({ appointment, onClose }) {
 
   if (!appointment) return null;
 
-  const { patient, slotStart, slotEnd, clinicalNotes, prescription, postVisitSummary, preVisitSummary, urgency } = appointment;
+  const { patient, slotStart, slotEnd, clinicalNotes, prescription, postVisitSummary, preVisitSummary } = appointment;
+  const urgencyInfo = getAiUrgencyInfo(appointment);
 
-  const startDate = new Date(slotStart);
-  const formattedDate = startDate.toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  const formattedTime = startDate.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
+  const formattedDate = formatClinicDate(slotStart);
+  const formattedTime = `${formatClinicTime(slotStart)} (${CLINIC_TIMEZONE_LABEL})`;
 
   const patientInitials = patient?.name
     ? patient.name
@@ -111,14 +104,14 @@ export default function DoctorCompletedVisitModal({ appointment, onClose }) {
                   <span className="material-symbols-outlined text-[16px] text-teal-700">schedule</span>
                   <span>{formattedDate} · {formattedTime}</span>
                 </div>
-                {urgency && (
-                  <span
-                    className="text-[11px] font-bold tracking-wide uppercase px-2.5 py-0.5 rounded-full border bg-white/80 text-slate-700 border-slate-200 shadow-xs"
-                    title="Urgency level assessed by AI pre-visit analysis from patient symptoms"
-                  >
-                    AI-Assessed: {urgency}
-                  </span>
-                )}
+                <span
+                  className={`text-[11px] font-bold tracking-wide uppercase px-2.5 py-0.5 rounded-full border shadow-xs ${urgencyInfo.badgeClass}`}
+                  title={urgencyInfo.isAssessed
+                    ? "Urgency level assessed by AI pre-visit analysis from patient symptoms"
+                    : "AI assessment unavailable — clinician review required."}
+                >
+                  {urgencyInfo.shortLabel}
+                </span>
               </div>
             </div>
 
@@ -141,7 +134,9 @@ export default function DoctorCompletedVisitModal({ appointment, onClose }) {
                 <span className="material-symbols-outlined text-[18px]">auto_awesome</span>
               </div>
               <h3 className="font-manrope font-bold text-xs sm:text-sm text-slate-900">
-                Synthesized Patient Care Summary
+                {isAiSummaryFallback(postVisitSummary)
+                  ? "Standard Patient Care Note (AI Summary Unavailable)"
+                  : "Synthesized Patient Care Summary (AI-Assisted)"}
               </h3>
             </div>
 

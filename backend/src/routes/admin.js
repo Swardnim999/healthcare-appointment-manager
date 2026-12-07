@@ -16,6 +16,10 @@ import {
   AuditCategory,
   AuditAction,
 } from "../services/audit.js";
+import { getClinicDayBoundsUtc, isValidCalendarDateStr } from "../utils/timezone.js";
+import { withDoctorLockTransaction } from "../utils/locking.js";
+import { resolveEffectiveAiUrgency } from "../services/llm.js";
+import { classifyAppointmentTemporal } from "../utils/appointmentClassification.js";
 
 const router = Router();
 router.use(requireAuth, requireRole("ADMIN"));
@@ -107,37 +111,54 @@ router.get("/doctors", async (req, res) => {
 
 router.patch("/doctors/:id", async (req, res) => {
   const { name, specialization, slotDurationMin, workingHours } = req.body;
-  const existing = await prisma.doctorProfile.findUnique({
-    where: { id: req.params.id },
-    include: { user: { select: { id: true, name: true, email: true, role: true } } },
-  });
-  if (!existing) return res.status(404).json({ error: "Doctor profile not found" });
+  const doctorId = req.params.id;
 
   const scheduleCheck = validateSchedulePayload(workingHours, slotDurationMin);
   if (!scheduleCheck.valid) {
     return res.status(400).json({ error: scheduleCheck.error });
   }
 
-  if (name && name.trim()) {
-    await prisma.user.update({
-      where: { id: existing.userId },
-      data: { name: name.trim() },
+  let result;
+  try {
+    result = await withDoctorLockTransaction([doctorId], async (tx) => {
+      const existing = await tx.doctorProfile.findUnique({
+        where: { id: doctorId },
+        include: { user: { select: { id: true, name: true, email: true, role: true } } },
+      });
+      if (!existing) {
+        throw new Error("DOCTOR_NOT_FOUND");
+      }
+
+      if (name && name.trim()) {
+        await tx.user.update({
+          where: { id: existing.userId },
+          data: { name: name.trim() },
+        });
+      }
+
+      const profile = await tx.doctorProfile.update({
+        where: { id: doctorId },
+        data: {
+          ...(specialization && { specialization: specialization.trim() }),
+          ...(slotDurationMin && { slotDurationMin: Number(slotDurationMin) }),
+          ...(workingHours && { workingHours: JSON.stringify(workingHours) }),
+        },
+        include: {
+          user: { select: { id: true, name: true, email: true, role: true } },
+          leaves: true,
+        },
+      });
+
+      return { existing, profile };
     });
+  } catch (err) {
+    if (err.message === "DOCTOR_NOT_FOUND") {
+      return res.status(404).json({ error: "Doctor profile not found" });
+    }
+    throw err;
   }
 
-  const profile = await prisma.doctorProfile.update({
-    where: { id: req.params.id },
-    data: {
-      ...(specialization && { specialization: specialization.trim() }),
-      ...(slotDurationMin && { slotDurationMin: Number(slotDurationMin) }),
-      ...(workingHours && { workingHours: JSON.stringify(workingHours) }),
-    },
-    include: {
-      user: { select: { id: true, name: true, email: true, role: true } },
-      leaves: true,
-    },
-  });
-
+  const { existing, profile } = result;
   await recordAdminEvent({
     req,
     action: AuditAction.DOCTOR_UPDATED,
@@ -167,6 +188,9 @@ router.post("/doctors/:id/leave", async (req, res) => {
   const doctorId = req.params.id;
   const { date, reason } = req.body; // YYYY-MM-DD
   if (!date) return res.status(400).json({ error: "date (YYYY-MM-DD) is required" });
+  if (!isValidCalendarDateStr(String(date))) {
+    return res.status(400).json({ error: "Invalid date format. Must be YYYY-MM-DD" });
+  }
 
   try {
     const result = await applyDoctorLeave({ doctorId, date, reason });
@@ -184,7 +208,12 @@ router.post("/doctors/:id/leave", async (req, res) => {
       },
     });
 
-    res.json({ leaveMarked: true, affectedAppointments: result.affectedAppointments, invalidatedHolds: result.invalidatedHolds });
+    res.json({
+      leaveMarked: true,
+      affectedAppointments: result.affectedAppointments,
+      invalidatedHolds: result.invalidatedHolds,
+      integrations: result.integrations,
+    });
   } catch (err) {
     const status = err.statusCode || 500;
     res.status(status).json({ error: err.message || "Failed to mark doctor on leave" });
@@ -243,26 +272,15 @@ router.post("/leave-requests/:id/approve", async (req, res) => {
   }
 
   try {
-    // 1. Create operational DoctorLeave and cancel conflicting bookings / calendar events
+    // 1. Atomically create DoctorLeave, transition affected appointments, and approve the request under doctor lock
     const leaveResult = await applyDoctorLeave({
       doctorId: leaveRequest.doctorId,
       date: leaveRequest.date,
       reason: leaveRequest.reason,
+      leaveRequestId: id,
+      reviewedById: req.user.id,
     });
-
-    // 2. Transition request to APPROVED
-    const updatedRequest = await prisma.doctorLeaveRequest.update({
-      where: { id },
-      data: {
-        status: "APPROVED",
-        reviewedAt: new Date(),
-        reviewedById: req.user.id,
-      },
-      include: {
-        doctor: { include: { user: { select: { id: true, name: true, email: true } } } },
-        reviewedBy: { select: { id: true, name: true, email: true } },
-      },
-    });
+    const updatedRequest = leaveResult.updatedRequest;
 
     // In-app Notification to Doctor
     try {
@@ -300,10 +318,12 @@ router.post("/leave-requests/:id/approve", async (req, res) => {
       request: updatedRequest,
       affectedAppointments: leaveResult.affectedAppointments,
       invalidatedHolds: leaveResult.invalidatedHolds,
+      integrations: leaveResult.integrations,
     });
   } catch (err) {
     console.error("[admin] Failed to approve leave request:", err);
-    res.status(500).json({ error: err.message || "Failed to approve leave request" });
+    const status = err.statusCode || 500;
+    res.status(status).json({ error: err.message || "Failed to approve leave request" });
   }
 });
 
@@ -380,18 +400,30 @@ router.post("/leave-requests/:id/reject", async (req, res) => {
 // Remove a scheduled doctor leave
 router.delete("/doctors/:id/leave/:leaveId", async (req, res) => {
   const { id: doctorId, leaveId } = req.params;
-  const leave = await prisma.doctorLeave.findFirst({
-    where: {
-      OR: [
-        { id: leaveId, doctorId },
-        { date: leaveId, doctorId },
-      ],
-    },
-  });
+
+  let leave;
+  try {
+    leave = await withDoctorLockTransaction([doctorId], async (tx) => {
+      const found = await tx.doctorLeave.findFirst({
+        where: {
+          OR: [
+            { id: leaveId, doctorId },
+            { date: leaveId, doctorId },
+          ],
+        },
+      });
+      if (!found) return null;
+      await tx.doctorLeave.delete({ where: { id: found.id } });
+      return found;
+    });
+  } catch (err) {
+    if (err.message === "DOCTOR_NOT_FOUND") {
+      return res.status(404).json({ error: "Leave record not found" });
+    }
+    throw err;
+  }
 
   if (!leave) return res.status(404).json({ error: "Leave record not found" });
-
-  await prisma.doctorLeave.delete({ where: { id: leave.id } });
 
   await recordAdminEvent({
     req,
@@ -420,8 +452,10 @@ router.get("/appointments", async (req, res) => {
     where.doctorId = doctorId;
   }
   if (date) {
-    const dayStart = new Date(date + "T00:00:00.000Z");
-    const dayEnd = new Date(date + "T23:59:59.999Z");
+    if (!isValidCalendarDateStr(String(date))) {
+      return res.status(400).json({ error: "Invalid date filter. Must be YYYY-MM-DD" });
+    }
+    const { dayStart, dayEnd } = getClinicDayBoundsUtc(String(date));
     where.slotStart = { gte: dayStart, lte: dayEnd };
   }
 
@@ -444,27 +478,39 @@ router.get("/appointments", async (req, res) => {
     });
   }
 
-  res.json(appointments.map((a) => ({
-    ...a,
-    preVisitSummary: safeParse(a.preVisitSummary),
-    prescription: safeParse(a.prescription) || [],
-    postVisitSummary: safeParse(a.postVisitSummary),
-  })));
+  res.json(appointments.map((a) => {
+    const parsedPreVisit = safeParse(a.preVisitSummary);
+    return {
+      ...a,
+      temporalClassification: classifyAppointmentTemporal(a),
+      urgency: resolveEffectiveAiUrgency(parsedPreVisit, a.urgency),
+      preVisitSummary: parsedPreVisit,
+      prescription: safeParse(a.prescription) || [],
+      postVisitSummary: safeParse(a.postVisitSummary),
+    };
+  }));
 });
 
 router.get("/analytics", async (req, res) => {
+  const now = new Date();
   const [
     totalPatients,
     totalDoctors,
     totalAppointments,
     byStatus,
     totalLeaves,
+    upcomingCount,
+    ongoingCount,
+    overdueCount,
   ] = await Promise.all([
     prisma.user.count({ where: { role: "PATIENT" } }),
     prisma.user.count({ where: { role: "DOCTOR" } }),
     prisma.appointment.count(),
     prisma.appointment.groupBy({ by: ["status"], _count: true }),
     prisma.doctorLeave.count(),
+    prisma.appointment.count({ where: { status: "BOOKED", slotStart: { gt: now } } }),
+    prisma.appointment.count({ where: { status: "BOOKED", slotStart: { lte: now }, slotEnd: { gt: now } } }),
+    prisma.appointment.count({ where: { status: "BOOKED", slotEnd: { lte: now } } }),
   ]);
 
   const statusMap = {};
@@ -478,6 +524,10 @@ router.get("/analytics", async (req, res) => {
     totalAppointments,
     byStatus,
     bookedCount: statusMap.BOOKED || 0,
+    upcomingCount,
+    ongoingCount,
+    activeQueueCount: upcomingCount + ongoingCount,
+    overdueCount,
     completedCount: statusMap.COMPLETED || 0,
     cancelledCount: (statusMap.CANCELLED || 0) + (statusMap.CANCELLED_BY_LEAVE || 0),
     leaveCount: totalLeaves,
@@ -486,7 +536,7 @@ router.get("/analytics", async (req, res) => {
 
 /**
  * GET /api/admin/audit-logs
- * Secure ADMIN-only endpoint for querying the immutable audit log center.
+ * Secure ADMIN-only endpoint for querying the application audit log center.
  */
 router.get("/audit-logs", async (req, res) => {
   try {

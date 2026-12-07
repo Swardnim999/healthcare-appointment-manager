@@ -1,5 +1,12 @@
 import { Link } from "react-router-dom";
-import { formatDoctorName, getDoctorInitials } from "../utils/formatters";
+import {
+  CLINIC_TIMEZONE_LABEL,
+  formatClinicDate,
+  formatClinicTime,
+  formatDoctorName,
+  getDoctorInitials,
+} from "../utils/formatters";
+import { classifyAppointmentTemporal } from "../utils/clinicalHelpers";
 
 export default function UpcomingAppointmentCard({ appointment, onReschedule, onCancel, loading }) {
   if (loading) {
@@ -53,17 +60,18 @@ export default function UpcomingAppointmentCard({ appointment, onReschedule, onC
 
   const doctorName = formatDoctorName(appointment.doctor?.user?.name);
   const specialization = appointment.doctor?.specialization || "General Consultation";
-  const startDate = new Date(appointment.slotStart);
-  const formattedDate = startDate.toLocaleDateString("en-US", {
+  const formattedDate = formatClinicDate(appointment.slotStart, {
     month: "short",
     day: "numeric",
   });
-  const formattedTime = startDate.toLocaleTimeString("en-US", {
+  const formattedTime = `${formatClinicTime(appointment.slotStart, {
     hour: "numeric",
     minute: "2-digit",
-  });
+  })} (${CLINIC_TIMEZONE_LABEL})`;
 
   const doctorInitials = getDoctorInitials(appointment.doctor?.user?.name);
+  const temporalState = classifyAppointmentTemporal(appointment);
+  const isOngoing = temporalState === "ONGOING";
 
   return (
     <section className="vitalis-glass-card vitalis-glass-card-hover rounded-2xl p-6 transition-all">
@@ -74,13 +82,15 @@ export default function UpcomingAppointmentCard({ appointment, onReschedule, onC
             <span className="material-symbols-outlined text-[22px]">calendar_month</span>
           </div>
           <div>
-            <h2 className="font-manrope font-bold text-lg sm:text-xl text-slate-900">Upcoming Appointment</h2>
+            <h2 className="font-manrope font-bold text-lg sm:text-xl text-slate-900">
+              {isOngoing ? "Ongoing Appointment" : "Upcoming Appointment"}
+            </h2>
             <p className="font-sans text-xs sm:text-sm text-slate-600 font-medium">{specialization}</p>
           </div>
         </div>
         <span className="bg-teal-500/15 text-teal-900 font-sans font-bold text-xs px-3 py-1 rounded-full border border-teal-500/25 flex items-center gap-1.5 shadow-xs">
           <span className="w-1.5 h-1.5 rounded-full bg-teal-600 animate-pulse"></span>
-          Confirmed
+          {isOngoing ? "In Progress" : "Confirmed"}
         </span>
       </div>
 

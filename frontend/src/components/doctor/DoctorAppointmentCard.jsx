@@ -1,3 +1,6 @@
+import { CLINIC_TIMEZONE_LABEL, formatClinicDate, formatClinicTime } from "../../utils/formatters";
+import { getAiUrgencyInfo, isAiSummaryFallback, classifyAppointmentTemporal } from "../../utils/clinicalHelpers";
+
 export default function DoctorAppointmentCard({
   appointment,
   onStartConsultation,
@@ -7,25 +10,14 @@ export default function DoctorAppointmentCard({
 }) {
   const { id, patient, slotStart, slotEnd, status, urgency, preVisitSummary, symptomText, prescription, postVisitSummary } = appointment;
 
-  const startDate = new Date(slotStart);
-  const formattedDate = startDate.toLocaleDateString("en-US", {
+  const formattedDate = formatClinicDate(slotStart, {
     weekday: "short",
     month: "short",
     day: "numeric",
   });
-  const formattedTime = startDate.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
+  const formattedTime = formatClinicTime(slotStart);
 
-  const endTimeStr = slotEnd
-    ? new Date(slotEnd).toLocaleTimeString("en-US", {
-        hour: "numeric",
-        minute: "2-digit",
-        hour12: true,
-      })
-    : null;
+  const endTimeStr = slotEnd ? formatClinicTime(slotEnd) : null;
 
   const patientInitials = patient?.name
     ? patient.name
@@ -36,18 +28,15 @@ export default function DoctorAppointmentCard({
         .toUpperCase()
     : "PT";
 
-  const isHighUrgency = urgency === "HIGH";
-  const isMediumUrgency = urgency === "MEDIUM";
-
-  const urgencyBadge = {
-    HIGH: "bg-red-500/15 text-red-900 border-red-500/25",
-    MEDIUM: "bg-amber-500/15 text-amber-950 border-amber-500/25",
-    LOW: "bg-emerald-500/15 text-emerald-900 border-emerald-500/25",
-  }[urgency] || "bg-white/60 text-slate-700 border-white/80";
+  const urgencyInfo = getAiUrgencyInfo(appointment);
+  const isHighUrgency = urgencyInfo.isAssessed && urgencyInfo.urgency === "HIGH";
 
   const isCompleted = status === "COMPLETED";
   const isCancelled = status === "CANCELLED" || status === "CANCELLED_BY_LEAVE";
   const isBooked = status === "BOOKED";
+  const temporalState = classifyAppointmentTemporal(appointment);
+  const isOverdue = temporalState === "OVERDUE";
+  const isOngoing = temporalState === "ONGOING";
 
   const medCount = Array.isArray(prescription) ? prescription.length : 0;
 
@@ -86,6 +75,18 @@ export default function DoctorAppointmentCard({
                   {status === "CANCELLED_BY_LEAVE" ? "Leave Cancelled" : "Cancelled"}
                 </span>
               )}
+              {isOverdue && (
+                <span className="text-[11px] font-bold tracking-wider uppercase px-2.5 py-0.5 bg-amber-500/15 text-amber-900 rounded-md border border-amber-500/25 flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[14px]">schedule</span>
+                  Overdue · Awaiting Charting
+                </span>
+              )}
+              {isOngoing && (
+                <span className="text-[11px] font-bold tracking-wider uppercase px-2.5 py-0.5 bg-sky-500/15 text-sky-900 rounded-md border border-sky-500/25 flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[14px]">play_circle</span>
+                  Ongoing
+                </span>
+              )}
               {isCompleted && (
                 <span className="text-[11px] font-bold tracking-wider uppercase px-2.5 py-0.5 bg-emerald-500/15 text-emerald-900 rounded-md border border-emerald-500/25 flex items-center gap-1">
                   <span className="material-symbols-outlined text-[14px]">check_circle</span>
@@ -104,66 +105,77 @@ export default function DoctorAppointmentCard({
           <div className="flex items-center gap-1.5 text-xs font-bold text-teal-900 bg-teal-500/15 px-3 py-1 rounded-xl border border-teal-500/25 shadow-xs">
             <span className="material-symbols-outlined text-[16px] text-teal-700">schedule</span>
             <span>
-              {formattedDate} · {formattedTime} {endTimeStr ? `– ${endTimeStr}` : ""}
+              {formattedDate} · {formattedTime} {endTimeStr ? `– ${endTimeStr}` : ""} ({CLINIC_TIMEZONE_LABEL})
             </span>
           </div>
 
-          {urgency && (
-            <span
-              className={`inline-flex items-center gap-1 text-[11px] font-bold tracking-wide uppercase px-2.5 py-0.5 rounded-full border shadow-xs ${urgencyBadge}`}
-              title="Urgency level assessed by AI pre-visit intake analysis from patient-submitted symptoms"
-            >
-              {isHighUrgency && <span className="material-symbols-outlined text-[14px]">warning</span>}
-              {isMediumUrgency && <span className="material-symbols-outlined text-[14px]">info</span>}
-              <span>AI-Assessed: {urgency}</span>
-            </span>
-          )}
+          <span
+            className={`inline-flex items-center gap-1 text-[11px] font-bold tracking-wide uppercase px-2.5 py-0.5 rounded-full border shadow-xs ${urgencyInfo.badgeClass}`}
+            title={urgencyInfo.isAssessed
+              ? "Urgency level assessed by AI pre-visit intake analysis from patient-submitted symptoms"
+              : "AI assessment unavailable — clinician review required."}
+          >
+            {isHighUrgency && <span className="material-symbols-outlined text-[14px]">warning</span>}
+            {urgencyInfo.isAssessed && urgencyInfo.urgency === "MEDIUM" && <span className="material-symbols-outlined text-[14px]">info</span>}
+            {!urgencyInfo.isAssessed && <span className="material-symbols-outlined text-[14px]">pending</span>}
+            <span>{urgencyInfo.shortLabel}</span>
+          </span>
         </div>
       </div>
 
-      {/* Clinical Context / AI Pre-Visit Section */}
-      {preVisitSummary && (
-        <div className="mt-4 p-4 bg-white/50 backdrop-blur-md rounded-2xl border border-white/80 text-xs shadow-xs">
-          <div className="flex items-center justify-between gap-2 mb-2">
-            <div className="flex items-center gap-1.5 font-bold text-slate-900">
-              <span className="material-symbols-outlined text-[18px] text-teal-700">
-                psychology
-              </span>
-              <span>AI Pre-Visit Triage Intake</span>
-            </div>
-            {urgency && (
+      {/* Clinical Context / Intake Summary Section */}
+      {preVisitSummary && (() => {
+        const isFallbackIntake = isAiSummaryFallback(preVisitSummary) || !urgencyInfo.isAssessed;
+        return (
+          <div className="mt-4 p-4 bg-white/50 backdrop-blur-md rounded-2xl border border-white/80 text-xs shadow-xs">
+            <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+              <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                <span className="material-symbols-outlined text-[18px] text-teal-700">
+                  {isFallbackIntake ? "assignment" : "psychology"}
+                </span>
+                <span>
+                  {isFallbackIntake ? "Standard Pre-Visit Intake (AI Unavailable)" : "AI Pre-Visit Triage Intake"}
+                </span>
+              </div>
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-700 bg-white/80 px-2.5 py-0.5 rounded-full border border-slate-200 shadow-xs">
-                AI Urgency: {urgency}
+                {urgencyInfo.isAssessed ? `AI Urgency: ${urgencyInfo.urgency}` : "Clinician Review Required"}
               </span>
-            )}
-          </div>
-          {preVisitSummary.chiefComplaint && (
-            <p className="text-slate-700 font-medium">
-              <strong className="text-slate-900">Chief Complaint:</strong> {preVisitSummary.chiefComplaint}
-            </p>
-          )}
-
-          {preVisitSummary.suggestedQuestions?.length > 0 && (
-            <div className="mt-2.5 pt-2.5 border-t border-slate-200/60">
-              <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider block mb-1">
-                Suggested Screening Questions:
-              </span>
-              <ul className="list-disc list-inside space-y-0.5 text-slate-700 pl-1 font-medium">
-                {preVisitSummary.suggestedQuestions.map((q, idx) => (
-                  <li key={idx} className="leading-relaxed">
-                    {q}
-                  </li>
-                ))}
-              </ul>
             </div>
-          )}
+            {preVisitSummary.chiefComplaint && (
+              <p className="text-slate-700 font-medium">
+                <strong className="text-slate-900">
+                  {isFallbackIntake ? "Reported Symptoms:" : "Chief Complaint:"}
+                </strong>{" "}
+                {preVisitSummary.chiefComplaint}
+              </p>
+            )}
 
-          <div className="mt-2.5 pt-2 border-t border-slate-200/60 flex items-center gap-1.5 text-[11px] text-slate-500 font-medium">
-            <span className="material-symbols-outlined text-[14px] text-teal-600 shrink-0">info</span>
-            <span>AI intake assessment based on patient symptoms. Attending physician determines clinical diagnosis.</span>
+            {preVisitSummary.suggestedQuestions?.length > 0 && (
+              <div className="mt-2.5 pt-2.5 border-t border-slate-200/60">
+                <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider block mb-1">
+                  {isFallbackIntake ? "Standard Intake Questions:" : "Suggested Screening Questions:"}
+                </span>
+                <ul className="list-disc list-inside space-y-0.5 text-slate-700 pl-1 font-medium">
+                  {preVisitSummary.suggestedQuestions.map((q, idx) => (
+                    <li key={idx} className="leading-relaxed">
+                      {q}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="mt-2.5 pt-2 border-t border-slate-200/60 flex items-center gap-1.5 text-[11px] text-slate-500 font-medium">
+              <span className="material-symbols-outlined text-[14px] text-teal-600 shrink-0">info</span>
+              <span>
+                {isFallbackIntake
+                  ? "AI assessment unavailable — clinician review required. Attending physician determines priority and diagnosis."
+                  : "AI intake assessment based on patient symptoms. Attending physician determines clinical diagnosis."}
+              </span>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Raw Symptom text if no pre-visit summary or additional info */}
       {!preVisitSummary && symptomText && (

@@ -9,6 +9,8 @@ import QuickActionsCard from "../../components/QuickActionsCard.jsx";
 import MedicationsCard from "../../components/MedicationsCard.jsx";
 import RescheduleModal from "../../components/RescheduleModal.jsx";
 import CancelAppointmentModal from "../../components/CancelAppointmentModal.jsx";
+import { getClinicDateKey, syncClinicTimezone } from "../../utils/formatters";
+import { splitBookedAppointments, formatIntegrationSummary } from "../../utils/clinicalHelpers";
 
 export default function PatientDashboard() {
   const user = getUser();
@@ -102,7 +104,7 @@ export default function PatientDashboard() {
     setRescheduleError("");
     setRescheduleSuccess("");
     setSelectedSlot("");
-    const defaultDate = appt.slotStart.slice(0, 10);
+    const defaultDate = getClinicDateKey(appt.slotStart);
     setRescheduleDate(defaultDate);
     fetchSlotsForDate(appt.doctorId, defaultDate);
   }
@@ -114,6 +116,7 @@ export default function PatientDashboard() {
     setSelectedSlot("");
     try {
       const data = await api(`/doctors/${doctorId}/slots?date=${date}`);
+      syncClinicTimezone(data?.clinicTimezone);
       if (!data.available) {
         setAvailableSlots([]);
         setRescheduleError(data.reason || "Doctor unavailable on this date");
@@ -136,11 +139,11 @@ export default function PatientDashboard() {
     setRescheduling(true);
     setRescheduleError("");
     try {
-      await api(`/appointments/${reschedulingAppt.id}/reschedule`, {
+      const res = await api(`/appointments/${reschedulingAppt.id}/reschedule`, {
         method: "POST",
         body: { newSlotStart: selectedSlot },
       });
-      setRescheduleSuccess("Appointment rescheduled successfully!");
+      setRescheduleSuccess(formatIntegrationSummary(res?.integrations, "patient").buildToast("Appointment rescheduled"));
       setTimeout(() => {
         setReschedulingAppt(null);
         loadAppointments();
@@ -152,12 +155,11 @@ export default function PatientDashboard() {
     }
   }
 
-  // Segment appointments into upcoming and past/recent
-  const bookedAppointments = appointments.filter((a) => a.status === "BOOKED");
-  // Upcoming is the next booked appointment
-  const upcomingAppointment = bookedAppointments.length > 0 ? bookedAppointments[0] : null;
+  // Segment appointments using authoritative slot timestamps so past BOOKED rows do not inflate upcoming
+  const { activeUpcoming } = splitBookedAppointments(appointments);
+  const upcomingAppointment = activeUpcoming.length > 0 ? activeUpcoming[0] : null;
 
-  // Recent appointments are completed appointments and any other past visits
+  // Recent appointments include completed visits and any past/overdue uncompleted visits
   const recentAppointments = appointments
     .filter((a) => a.id !== upcomingAppointment?.id)
     .sort((a, b) => new Date(b.slotStart).getTime() - new Date(a.slotStart).getTime());

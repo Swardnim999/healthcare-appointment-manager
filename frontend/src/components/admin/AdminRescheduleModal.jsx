@@ -1,6 +1,13 @@
 import { useState, useEffect } from "react";
 import { api } from "../../api";
-import { formatDoctorName } from "../../utils/formatters";
+import {
+  CLINIC_TIMEZONE_LABEL,
+  formatClinicDate,
+  formatClinicTime,
+  formatDoctorName,
+  getClinicTodayDateStr,
+  syncClinicTimezone,
+} from "../../utils/formatters";
 
 export default function AdminRescheduleModal({
   appointment,
@@ -14,7 +21,7 @@ export default function AdminRescheduleModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getClinicTodayDateStr();
 
   useEffect(() => {
     document.body.style.overflow = "hidden";
@@ -41,6 +48,7 @@ export default function AdminRescheduleModal({
     setLoadingSlots(true);
     try {
       const data = await api(`/doctors/${appointment.doctorId}/slots?date=${newDate}`);
+      syncClinicTimezone(data?.clinicTimezone);
       setAvailableSlots(data.slots || []);
     } catch (err) {
       setError(err.message || "Failed to load doctor available slots for this date");
@@ -59,7 +67,7 @@ export default function AdminRescheduleModal({
     setSubmitting(true);
     setError("");
     try {
-      await api(`/appointments/${appointment.id}/reschedule`, {
+      const res = await api(`/appointments/${appointment.id}/reschedule`, {
         method: "POST",
         body: {
           newSlotStart: selectedSlot,
@@ -68,7 +76,7 @@ export default function AdminRescheduleModal({
       });
 
       if (onRescheduled) {
-        onRescheduled();
+        onRescheduled(res);
       }
       onClose();
     } catch (err) {
@@ -80,17 +88,8 @@ export default function AdminRescheduleModal({
 
   if (!appointment) return null;
 
-  const currentSlotTime = new Date(appointment.slotStart).toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
-  const currentSlotDate = new Date(appointment.slotStart).toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  const currentSlotTime = formatClinicTime(appointment.slotStart);
+  const currentSlotDate = formatClinicDate(appointment.slotStart);
 
   const doctorName = formatDoctorName(appointment.doctor?.user?.name || "Doctor");
 
@@ -142,7 +141,7 @@ export default function AdminRescheduleModal({
                 Current Scheduled Slot
               </span>
               <p className="font-manrope font-bold text-sm text-slate-900 mt-0.5">
-                {currentSlotDate} at {currentSlotTime}
+                {currentSlotDate} at {currentSlotTime} ({CLINIC_TIMEZONE_LABEL})
               </p>
               <p className="text-xs text-slate-500 font-medium">
                 Practitioner: {doctorName} ({appointment.doctor?.specialization})
@@ -173,7 +172,7 @@ export default function AdminRescheduleModal({
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-800">
-                  Available Slots ({availableSlots.length})
+                  Available Slots ({availableSlots.length}) · {CLINIC_TIMEZONE_LABEL}
                 </span>
                 {loadingSlots && (
                   <span className="text-xs text-teal-700 font-bold flex items-center gap-1">
@@ -186,12 +185,7 @@ export default function AdminRescheduleModal({
               {availableSlots.length > 0 ? (
                 <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 max-h-48 overflow-y-auto p-1">
                   {availableSlots.map((slot) => {
-                    const slotDate = new Date(slot);
-                    const timeLabel = slotDate.toLocaleTimeString("en-US", {
-                      hour: "numeric",
-                      minute: "2-digit",
-                      hour12: true,
-                    });
+                    const timeLabel = formatClinicTime(slot);
                     const isSelected = selectedSlot === slot;
 
                     return (

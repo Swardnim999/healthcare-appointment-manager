@@ -1,3 +1,5 @@
+import { CLINIC_TIMEZONE_LABEL } from "../../utils/formatters";
+
 const DAY_NAMES = {
   mon: "Monday",
   tue: "Tuesday",
@@ -63,7 +65,7 @@ export default function DoctorScheduleCard({ doctorProfile, loading = false, onE
       {/* Working Days List */}
       <div>
         <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-2.5">
-          Regular Consultation Hours
+          Regular Consultation Hours ({CLINIC_TIMEZONE_LABEL})
         </h4>
         <div className="space-y-1.5 text-xs">
           {activeDays.length > 0 ? (

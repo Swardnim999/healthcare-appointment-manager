@@ -1,7 +1,7 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import prisma from "../src/utils/db.js";
-import { startTestServer, getTestFixtures, resetDatabase, createToken, standardGeminiMock } from "./helpers.js";
+import { startTestServer, getTestFixtures, resetDatabase, createToken, standardGeminiMock, getFutureClinicDateStr } from "./helpers.js";
 import { getDoctorScheduleSlots } from "../src/routes/doctors.js";
 import { setGeminiClientMock } from "../src/services/llm.js";
 import { setEmailTransportMock } from "../src/services/email.js";
@@ -241,7 +241,7 @@ describe("Phase 5: Production Hardening, Reliability & Failure-Resilience Layer"
   });
 
   it("13. Concurrent appointment booking against the same slot allows exactly 1 winner (zero double bookings)", async () => {
-    const slots = getDoctorScheduleSlots(fixtures.doctor, "2026-12-07");
+    const slots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
     const slotDate = new Date(slots[0]);
 
     // Two patients race to hold the exact same slot concurrently
@@ -269,7 +269,7 @@ describe("Phase 5: Production Hardening, Reliability & Failure-Resilience Layer"
   });
 
   it("14. Concurrent consultation completion on the same appointment allows exactly 1 winner", async () => {
-    const slots = getDoctorScheduleSlots(fixtures.doctor, "2026-12-08");
+    const slots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(2, 7));
     const slotDate = new Date(slots[0]);
 
     const holdRes = await fetch(`${testEnv.baseUrl}/appointments/hold`, {
@@ -367,7 +367,7 @@ describe("Phase 5: Production Hardening, Reliability & Failure-Resilience Layer"
       },
     });
 
-    const slots = getDoctorScheduleSlots(fixtures.doctor, "2026-12-09");
+    const slots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(3, 7));
     const slotDate = new Date(slots[0]);
 
     const holdRes = await fetch(`${testEnv.baseUrl}/appointments/hold`, {
@@ -404,7 +404,7 @@ describe("Phase 5: Production Hardening, Reliability & Failure-Resilience Layer"
       },
     });
 
-    const slots = getDoctorScheduleSlots(fixtures.doctor, "2026-12-10");
+    const slots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(4, 7));
     const slotDate = new Date(slots[0]);
 
     const holdRes = await fetch(`${testEnv.baseUrl}/appointments/hold`, {
@@ -448,7 +448,7 @@ describe("Phase 5: Production Hardening, Reliability & Failure-Resilience Layer"
       },
     });
 
-    const slots = getDoctorScheduleSlots(fixtures.doctor, "2026-12-11");
+    const slots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(5, 7));
     const slotDate = new Date(slots[0]);
 
     const holdRes = await fetch(`${testEnv.baseUrl}/appointments/hold`, {

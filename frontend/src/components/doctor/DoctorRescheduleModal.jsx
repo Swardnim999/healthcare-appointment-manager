@@ -1,4 +1,10 @@
 import { useEffect } from "react";
+import {
+  CLINIC_TIMEZONE_LABEL,
+  formatClinicDate,
+  formatClinicTime,
+  getClinicTodayDateStr,
+} from "../../utils/formatters";
 
 export default function DoctorRescheduleModal({
   appointment,
@@ -30,17 +36,8 @@ export default function DoctorRescheduleModal({
 
   if (!appointment) return null;
 
-  const currentSlotTime = new Date(appointment.slotStart).toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
-  const currentSlotDate = new Date(appointment.slotStart).toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  const currentSlotTime = formatClinicTime(appointment.slotStart);
+  const currentSlotDate = formatClinicDate(appointment.slotStart);
 
   const patientInitials = appointment.patient?.name
     ? appointment.patient.name
@@ -51,7 +48,7 @@ export default function DoctorRescheduleModal({
         .toUpperCase()
     : "PT";
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getClinicTodayDateStr();
 
   return (
     <div
@@ -117,7 +114,7 @@ export default function DoctorRescheduleModal({
 
             <div className="flex items-center gap-2 text-xs bg-white/50 px-3 py-1.5 rounded-xl border border-white/80">
               <span className="text-slate-500 font-medium">Currently:</span>
-              <span className="font-bold text-teal-800">{currentSlotDate} at {currentSlotTime}</span>
+              <span className="font-bold text-teal-800">{currentSlotDate} at {currentSlotTime} ({CLINIC_TIMEZONE_LABEL})</span>
             </div>
           </div>
 
@@ -140,7 +137,7 @@ export default function DoctorRescheduleModal({
             <div>
               <div className="flex items-center justify-between mb-2">
                 <label className="font-manrope font-bold text-xs sm:text-sm text-slate-900 block">
-                  Available Clinic Slots
+                  Available Clinic Slots ({CLINIC_TIMEZONE_LABEL})
                 </label>
                 {availableSlots.length > 0 && (
                   <span className="text-[11px] font-bold text-teal-800 bg-teal-500/15 px-2.5 py-0.5 rounded-full border border-teal-500/25">
@@ -159,11 +156,7 @@ export default function DoctorRescheduleModal({
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 max-h-52 overflow-y-auto p-1">
                   {availableSlots.map((slotIso) => {
                     const isSelected = selectedSlot === slotIso;
-                    const timeLabel = new Date(slotIso).toLocaleTimeString("en-US", {
-                      hour: "numeric",
-                      minute: "2-digit",
-                      hour12: true,
-                    });
+                    const timeLabel = formatClinicTime(slotIso);
                     return (
                       <button
                         key={slotIso}

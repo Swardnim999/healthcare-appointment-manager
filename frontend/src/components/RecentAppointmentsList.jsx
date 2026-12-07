@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { formatDoctorName } from "../utils/formatters";
+import { formatClinicDate, formatDoctorName } from "../utils/formatters";
+import { isAiSummaryFallback, classifyAppointmentTemporal } from "../utils/clinicalHelpers";
 
 export default function RecentAppointmentsList({ appointments = [], loading }) {
   const [expandedId, setExpandedId] = useState(null);
@@ -50,8 +51,7 @@ export default function RecentAppointmentsList({ appointments = [], loading }) {
       ) : (
         <div className="flex flex-col divide-y divide-slate-200/60">
           {appointments.slice(0, 5).map((a) => {
-            const startDate = new Date(a.slotStart);
-            const formattedDate = startDate.toLocaleDateString("en-US", {
+            const formattedDate = formatClinicDate(a.slotStart, {
               month: "short",
               day: "numeric",
               year: "numeric",
@@ -88,18 +88,26 @@ export default function RecentAppointmentsList({ appointments = [], loading }) {
                   </div>
 
                   <div className="flex items-center gap-2.5">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider shadow-xs ${
-                        a.status === "COMPLETED"
-                          ? "bg-emerald-500/15 text-emerald-800 border border-emerald-500/25"
-                          : a.status === "CANCELLED" || a.status === "CANCELLED_BY_LEAVE"
-                          ? "bg-slate-200/80 text-slate-700 border border-slate-300"
-                          : "bg-teal-500/15 text-teal-800 border border-teal-500/25"
-                      }`}
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full bg-current"></span>
-                      {a.status}
-                    </span>
+                    {(() => {
+                      const cls = classifyAppointmentTemporal(a);
+                      const isOverdue = cls === "OVERDUE";
+                      return (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider shadow-xs ${
+                            a.status === "COMPLETED"
+                              ? "bg-emerald-500/15 text-emerald-800 border border-emerald-500/25"
+                              : isOverdue
+                              ? "bg-amber-500/15 text-amber-900 border border-amber-500/25"
+                              : a.status === "CANCELLED" || a.status === "CANCELLED_BY_LEAVE"
+                              ? "bg-slate-200/80 text-slate-700 border border-slate-300"
+                              : "bg-teal-500/15 text-teal-800 border border-teal-500/25"
+                          }`}
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-current"></span>
+                          {isOverdue ? "Past / Overdue" : a.status}
+                        </span>
+                      );
+                    })()}
                     <span
                       className={`material-symbols-outlined text-slate-400 group-hover:text-teal-800 transition-transform duration-200 ${
                         isExpanded ? "rotate-90 text-teal-800" : ""
@@ -114,7 +122,9 @@ export default function RecentAppointmentsList({ appointments = [], loading }) {
                 {isExpanded && (
                   <div className="mt-2 ml-4 sm:ml-14 p-4 bg-white/60 backdrop-blur-md rounded-xl border border-white/90 text-xs sm:text-sm space-y-2 animate-in fade-in duration-150 shadow-xs">
                     <p className="font-manrope font-bold text-xs text-slate-900 uppercase tracking-wider">
-                      Visit Summary
+                      {isAiSummaryFallback(a.postVisitSummary)
+                        ? "Standard Visit Care Note (AI Summary Unavailable)"
+                        : "Visit Summary (AI-Assisted)"}
                     </p>
                     {a.postVisitSummary?.summary ? (
                       <p className="text-slate-700 leading-relaxed font-medium">{a.postVisitSummary.summary}</p>

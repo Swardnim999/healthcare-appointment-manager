@@ -1,6 +1,6 @@
 import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { startTestServer, getTestFixtures, resetDatabase } from "./helpers.js";
+import { startTestServer, getTestFixtures, resetDatabase, getFutureClinicDateStr } from "./helpers.js";
 import prisma from "../src/utils/db.js";
 import {
   recordAuditEvent,
@@ -196,7 +196,7 @@ describe("Phase 4: Immutable Audit Trail & Security Compliance System", () => {
   });
 
   it("11. Appointment booking generates APPOINTMENT_BOOKED audit log with actor and doctor targets", async () => {
-    const slots = getDoctorScheduleSlots(fixtures.doctor, "2026-10-12");
+    const slots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
     const slotDate = new Date(slots[0]);
 
     const holdRes = await fetch(`${testEnv.baseUrl}/appointments/hold`, {
@@ -235,7 +235,7 @@ describe("Phase 4: Immutable Audit Trail & Security Compliance System", () => {
   });
 
   it("12. Appointment reschedule generates APPOINTMENT_RESCHEDULED audit log", async () => {
-    const slots = getDoctorScheduleSlots(fixtures.doctor, "2026-10-12");
+    const slots = getDoctorScheduleSlots(fixtures.doctor, getFutureClinicDateStr(1, 7));
     const slotDate = new Date(slots[1]);
 
     const appt = await prisma.appointment.create({
@@ -434,13 +434,14 @@ describe("Phase 4: Immutable Audit Trail & Security Compliance System", () => {
   });
 
   it("18. Doctor leave request generates LEAVE_REQUESTED audit log", async () => {
+    const futureDate = getFutureClinicDateStr(4, 14);
     const res = await fetch(`${testEnv.baseUrl}/doctors/me/leave-requests`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${fixtures.doctor.token}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ date: "2026-10-15", reason: "Medical seminar presentation" }),
+      body: JSON.stringify({ date: futureDate, reason: "Medical seminar presentation" }),
     });
 
     assert.equal(res.status, 201);

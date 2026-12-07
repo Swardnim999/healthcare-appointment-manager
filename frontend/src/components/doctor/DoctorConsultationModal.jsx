@@ -1,4 +1,6 @@
 import { useState, useEffect } from "react";
+import { CLINIC_TIMEZONE_LABEL, formatClinicDate, formatClinicTime } from "../../utils/formatters";
+import { getAiUrgencyInfo, isAiSummaryFallback } from "../../utils/clinicalHelpers";
 
 const FREQUENCY_OPTIONS = [
   { value: "once daily", label: "Once daily (09:00)" },
@@ -108,13 +110,8 @@ export default function DoctorConsultationModal({
   if (!appointment || appointment.status !== "BOOKED") return null;
 
   const { patient, slotStart, slotEnd, urgency, preVisitSummary, symptomText } = appointment;
-  const startDate = new Date(slotStart);
-  const formattedTime = startDate.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
-  const formattedDate = startDate.toLocaleDateString("en-US", {
+  const formattedTime = `${formatClinicTime(slotStart)} (${CLINIC_TIMEZONE_LABEL})`;
+  const formattedDate = formatClinicDate(slotStart, {
     weekday: "short",
     month: "short",
     day: "numeric",
@@ -129,11 +126,7 @@ export default function DoctorConsultationModal({
         .toUpperCase()
     : "PT";
 
-  const urgencyPill = {
-    HIGH: "bg-red-50 text-red-700 border-red-200",
-    MEDIUM: "bg-amber-50 text-amber-800 border-amber-200",
-    LOW: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  }[urgency] || "bg-surface-container-low text-on-surface-variant border-outline-variant/30";
+  const urgencyInfo = getAiUrgencyInfo(appointment);
 
   return (
     <div
@@ -203,55 +196,63 @@ export default function DoctorConsultationModal({
                   <span className="material-symbols-outlined text-[16px] text-teal-700">schedule</span>
                   <span>{formattedDate} · {formattedTime}</span>
                 </div>
-                {urgency && (
-                  <span
-                    className={`inline-flex items-center gap-1 text-[11px] font-bold tracking-wide uppercase px-2.5 py-0.5 rounded-full border shadow-xs ${urgencyPill}`}
-                    title="Urgency level assessed by AI pre-visit intake analysis from patient symptoms"
-                  >
-                    {urgency === "HIGH" && <span className="material-symbols-outlined text-[14px]">warning</span>}
-                    {urgency === "MEDIUM" && <span className="material-symbols-outlined text-[14px]">info</span>}
-                    <span>AI-Assessed: {urgency}</span>
-                  </span>
-                )}
+                <span
+                  className={`inline-flex items-center gap-1 text-[11px] font-bold tracking-wide uppercase px-2.5 py-0.5 rounded-full border shadow-xs ${urgencyInfo.badgeClass}`}
+                  title={urgencyInfo.fullLabel}
+                >
+                  {urgencyInfo.isAssessed && urgencyInfo.urgency === "HIGH" && <span className="material-symbols-outlined text-[14px]">warning</span>}
+                  {urgencyInfo.isAssessed && urgencyInfo.urgency === "MEDIUM" && <span className="material-symbols-outlined text-[14px]">info</span>}
+                  {!urgencyInfo.isAssessed && <span className="material-symbols-outlined text-[14px]">pending</span>}
+                  <span>{urgencyInfo.shortLabel}</span>
+                </span>
               </div>
             </div>
 
             {/* AI Pre-Visit Triage & Symptoms */}
-            {preVisitSummary ? (
-              <div className="mt-3.5 pt-1 space-y-2.5 text-xs">
-                {preVisitSummary.chiefComplaint && (
-                  <div className="flex items-start gap-2 text-slate-800">
-                    <span className="material-symbols-outlined text-[18px] text-teal-700 shrink-0 mt-0.5">
-                      psychology
-                    </span>
-                    <div>
-                      <span className="font-bold text-teal-900">Chief Complaint: </span>
-                      <span className="font-semibold italic">"{preVisitSummary.chiefComplaint}"</span>
+            {preVisitSummary ? (() => {
+              const isFallbackIntake = isAiSummaryFallback(preVisitSummary) || !urgencyInfo.isAssessed;
+              return (
+                <div className="mt-3.5 pt-1 space-y-2.5 text-xs">
+                  {preVisitSummary.chiefComplaint && (
+                    <div className="flex items-start gap-2 text-slate-800">
+                      <span className="material-symbols-outlined text-[18px] text-teal-700 shrink-0 mt-0.5">
+                        {isFallbackIntake ? "assignment" : "psychology"}
+                      </span>
+                      <div>
+                        <span className="font-bold text-teal-900">
+                          {isFallbackIntake ? "Reported Symptoms: " : "Chief Complaint: "}
+                        </span>
+                        <span className="font-semibold italic">"{preVisitSummary.chiefComplaint}"</span>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
 
-                {preVisitSummary.suggestedQuestions?.length > 0 && (
-                  <div className="bg-white/50 backdrop-blur-md rounded-xl p-3 border border-white/80">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block mb-1.5">
-                      AI Suggested Screening Checklist:
+                  {preVisitSummary.suggestedQuestions?.length > 0 && (
+                    <div className="bg-white/50 backdrop-blur-md rounded-xl p-3 border border-white/80">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block mb-1.5">
+                        {isFallbackIntake ? "Standard Intake Checklist:" : "AI Suggested Screening Checklist:"}
+                      </span>
+                      <ul className="list-disc list-inside space-y-1 text-slate-800 pl-1 font-medium">
+                        {preVisitSummary.suggestedQuestions.map((q, idx) => (
+                          <li key={idx} className="leading-relaxed">
+                            {q}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-slate-500 flex items-center gap-1.5 pt-0.5 font-medium">
+                    <span className="material-symbols-outlined text-[14px] text-teal-600 shrink-0">info</span>
+                    <span>
+                      {isFallbackIntake
+                        ? "AI assessment unavailable — clinician review required. Attending physician determines clinical priority and care."
+                        : "AI-assisted intake triage based on patient-submitted symptoms. Final diagnosis and care remain with attending physician."}
                     </span>
-                    <ul className="list-disc list-inside space-y-1 text-slate-800 pl-1 font-medium">
-                      {preVisitSummary.suggestedQuestions.map((q, idx) => (
-                        <li key={idx} className="leading-relaxed">
-                          {q}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                <p className="text-[11px] text-slate-500 flex items-center gap-1.5 pt-0.5 font-medium">
-                  <span className="material-symbols-outlined text-[14px] text-teal-600 shrink-0">info</span>
-                  <span>AI-assisted intake triage based on patient-submitted symptoms. Final diagnosis and care remain with attending physician.</span>
-                </p>
-              </div>
-            ) : symptomText ? (
+                  </p>
+                </div>
+              );
+            })() : symptomText ? (
               <div className="mt-3 text-xs text-slate-700 bg-white/50 p-3 rounded-xl border border-white/80 font-medium">
                 <strong className="text-slate-900">Reported Symptoms: </strong>
                 <span>"{symptomText}"</span>

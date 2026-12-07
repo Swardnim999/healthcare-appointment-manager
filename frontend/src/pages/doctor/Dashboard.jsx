@@ -1,7 +1,19 @@
 import { useEffect, useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { api, getUser } from "../../api";
-import { formatDoctorName } from "../../utils/formatters";
+import {
+  formatClinicDate,
+  formatDoctorName,
+  getClinicDateKey,
+  getClinicTodayDateStr,
+  syncClinicTimezone,
+} from "../../utils/formatters";
+import {
+  getAiUrgencyInfo,
+  classifyAppointmentTemporal,
+  splitBookedAppointments,
+  formatIntegrationSummary,
+} from "../../utils/clinicalHelpers";
 import DoctorHeader from "../../components/doctor/DoctorHeader.jsx";
 import DoctorMetricsBar from "../../components/doctor/DoctorMetricsBar.jsx";
 import DoctorAppointmentCard from "../../components/doctor/DoctorAppointmentCard.jsx";
@@ -27,16 +39,16 @@ export default function DoctorDashboard() {
   const [error, setError] = useState("");
   const [successToast, setSuccessToast] = useState("");
 
-  // Filters and Tabs: "queue" | "today" | "completed" | "cancelled"
-  const [activeTab, setActiveTab] = useState(urlTab === "completed" ? "completed" : "queue");
+  // Filters and Tabs: "queue" | "today" | "overdue" | "completed" | "cancelled"
+  const [activeTab, setActiveTab] = useState(
+    urlTab === "completed" || urlTab === "today" || urlTab === "overdue" || urlTab === "cancelled"
+      ? urlTab
+      : "queue"
+  );
 
   useEffect(() => {
-    if (urlTab === "completed") {
-      setActiveTab("completed");
-    } else if (urlTab === "today") {
-      setActiveTab("today");
-    } else if (urlTab === "cancelled") {
-      setActiveTab("cancelled");
+    if (urlTab === "completed" || urlTab === "today" || urlTab === "overdue" || urlTab === "cancelled") {
+      setActiveTab(urlTab);
     } else if (!urlTab) {
       setActiveTab("queue");
     }
@@ -136,12 +148,15 @@ export default function DoctorDashboard() {
     setSubmittingVisit(true);
     setConsultationError("");
     try {
-      await api(`/appointments/${appointmentId}/complete`, {
+      const res = await api(`/appointments/${appointmentId}/complete`, {
         method: "POST",
         body: payload,
       });
       setConsultingAppt(null);
-      triggerToast("Consultation completed and patient summary generated!");
+      const summaryNote = res?.postVisitSummary?._aiFailed
+        ? "Consultation finalized with standard discharge note"
+        : "Consultation completed and AI summary generated";
+      triggerToast(formatIntegrationSummary(res?.integrations, "patient").buildToast(summaryNote));
       setActiveTab("completed");
       await loadData();
     } catch (err) {
@@ -157,7 +172,7 @@ export default function DoctorDashboard() {
     setRescheduleError("");
     setRescheduleSuccess("");
     setSelectedSlot("");
-    const defaultDate = appt.slotStart.slice(0, 10);
+    const defaultDate = getClinicDateKey(appt.slotStart);
     setRescheduleDate(defaultDate);
     fetchSlotsForDate(appt.doctorId, defaultDate);
   }
@@ -169,6 +184,7 @@ export default function DoctorDashboard() {
     setSelectedSlot("");
     try {
       const data = await api(`/doctors/${docId}/slots?date=${date}`);
+      syncClinicTimezone(data?.clinicTimezone);
       if (!data.available) {
         setAvailableSlots([]);
         setRescheduleError(data.reason || "You are unavailable on this date");
@@ -188,14 +204,15 @@ export default function DoctorDashboard() {
     setRescheduling(true);
     setRescheduleError("");
     try {
-      await api(`/appointments/${reschedulingAppt.id}/reschedule`, {
+      const res = await api(`/appointments/${reschedulingAppt.id}/reschedule`, {
         method: "POST",
         body: { newSlotStart: selectedSlot },
       });
-      setRescheduleSuccess("Appointment rescheduled successfully!");
+      const feedback = formatIntegrationSummary(res?.integrations, "patient").buildToast("Appointment rescheduled");
+      setRescheduleSuccess(feedback);
       setTimeout(() => {
         setReschedulingAppt(null);
-        triggerToast("Appointment rescheduled and patient notified by email.");
+        triggerToast(feedback);
         loadData();
       }, 900);
     } catch (err) {
@@ -216,9 +233,9 @@ export default function DoctorDashboard() {
     setCancelling(true);
     setCancelError("");
     try {
-      await api(`/appointments/${cancellingAppt.id}/cancel`, { method: "POST" });
+      const res = await api(`/appointments/${cancellingAppt.id}/cancel`, { method: "POST" });
       setCancellingAppt(null);
-      triggerToast("Appointment cancelled. Patient was notified via email.");
+      triggerToast(formatIntegrationSummary(res?.integrations, "patient").buildToast("Appointment cancelled"));
       loadData();
     } catch (err) {
       setCancelError(err.message || "Failed to cancel appointment");
@@ -228,36 +245,43 @@ export default function DoctorDashboard() {
   }
 
   // --- Filtering & Sorting ---
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getClinicTodayDateStr();
   const isToday = (isoDate) => {
     if (!isoDate) return false;
-    const date = new Date(isoDate);
-    const localDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-    return isoDate.startsWith(todayStr) || localDate === todayStr;
+    return getClinicDateKey(isoDate) === todayStr;
   };
 
-  const bookedAppts = appointments.filter((a) => a.status === "BOOKED");
-  const todayAppts = appointments.filter((a) => a.status === "BOOKED" && isToday(a.slotStart));
+  const { activeUpcoming, overdue: overdueAppts } = splitBookedAppointments(appointments);
+  const todayAppts = activeUpcoming.filter((a) => isToday(a.slotStart));
   const completedAppts = appointments.filter((a) => a.status === "COMPLETED");
   const cancelledAppts = appointments.filter((a) => a.status === "CANCELLED" || a.status === "CANCELLED_BY_LEAVE");
 
   const filteredAppointments = appointments.filter((a) => {
-    // Tab filter - strict categorization
+    const temporal = classifyAppointmentTemporal(a);
+    // Tab filter - separates active upcoming/ongoing vs overdue uncompleted BOOKED visits
     if (activeTab === "queue") {
-      if (a.status !== "BOOKED") return false;
+      if (temporal !== "UPCOMING" && temporal !== "ONGOING") return false;
     } else if (activeTab === "today") {
-      if (a.status !== "BOOKED" || !isToday(a.slotStart)) return false;
+      if ((temporal !== "UPCOMING" && temporal !== "ONGOING") || !isToday(a.slotStart)) return false;
+    } else if (activeTab === "overdue") {
+      if (temporal !== "OVERDUE") return false;
     } else if (activeTab === "completed") {
       if (a.status !== "COMPLETED") return false;
     } else if (activeTab === "cancelled") {
       if (a.status !== "CANCELLED" && a.status !== "CANCELLED_BY_LEAVE") return false;
     } else {
-      // Default: Active Queue shows BOOKED only
-      if (a.status !== "BOOKED") return false;
+      if (temporal !== "UPCOMING" && temporal !== "ONGOING") return false;
     }
 
-    // Urgency filter
-    if (urgencyFilter !== "ALL" && a.urgency !== urgencyFilter) return false;
+    // Urgency filter (unassessed appointments stay visible under ALL and UNASSESSED, excluded from assessed HIGH/MEDIUM/LOW)
+    if (urgencyFilter !== "ALL") {
+      const info = getAiUrgencyInfo(a);
+      if (urgencyFilter === "UNASSESSED") {
+        if (info.isAssessed) return false;
+      } else if (!info.isAssessed || info.urgency !== urgencyFilter) {
+        return false;
+      }
+    }
 
     // Search filter (patient name, email, or chief complaint)
     if (searchQuery.trim()) {
@@ -272,7 +296,7 @@ export default function DoctorDashboard() {
     return true;
   });
 
-  const currentDateFormatted = new Date().toLocaleDateString("en-US", {
+  const currentDateFormatted = formatClinicDate(new Date(), {
     weekday: "long",
     month: "long",
     day: "numeric",
@@ -379,7 +403,7 @@ export default function DoctorDashboard() {
                   }`}
                 >
                   <span className="material-symbols-outlined text-[16px]">pending_actions</span>
-                  <span>Active Queue ({bookedAppts.length})</span>
+                  <span>Active Queue ({activeUpcoming.length})</span>
                 </button>
 
                 <button
@@ -393,6 +417,19 @@ export default function DoctorDashboard() {
                 >
                   <span className="material-symbols-outlined text-[16px]">today</span>
                   <span>Today's Visits ({todayAppts.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("overdue")}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${
+                    activeTab === "overdue"
+                      ? "bg-gradient-to-r from-amber-600 to-orange-600 text-white shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[16px]">schedule</span>
+                  <span>Overdue ({overdueAppts.length})</span>
                 </button>
 
                 <button
@@ -447,11 +484,11 @@ export default function DoctorDashboard() {
                 </div>
 
                 {/* AI-Assessed Urgency Filter Pills */}
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wider mr-1 hidden sm:inline">
                     AI-Assessed Urgency:
                   </span>
-                  {["ALL", "HIGH", "MEDIUM", "LOW"].map((level) => (
+                  {["ALL", "HIGH", "MEDIUM", "LOW", "UNASSESSED"].map((level) => (
                     <button
                       key={level}
                       type="button"
@@ -464,11 +501,13 @@ export default function DoctorDashboard() {
                             ? "bg-amber-600 text-white shadow-xs"
                             : level === "LOW"
                             ? "bg-emerald-600 text-white shadow-xs"
+                            : level === "UNASSESSED"
+                            ? "bg-slate-700 text-white shadow-xs"
                             : "vitalis-btn-primary text-white shadow-xs"
                           : "bg-white/60 text-slate-700 hover:bg-white/90 border border-white/80"
                       }`}
                     >
-                      {level}
+                      {level === "UNASSESSED" ? "Needs Review" : level}
                     </button>
                   ))}
                 </div>
@@ -526,7 +565,9 @@ export default function DoctorDashboard() {
                     {searchQuery || urgencyFilter !== "ALL"
                       ? "No matching appointments found"
                       : activeTab === "today"
-                      ? "No consultations scheduled for today"
+                      ? "No upcoming consultations remaining for today"
+                      : activeTab === "overdue"
+                      ? "No overdue uncompleted consultations"
                       : activeTab === "completed"
                       ? "No completed consultation records yet"
                       : activeTab === "cancelled"

@@ -1,6 +1,12 @@
 import { useState, useEffect } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { api, saveSession } from "../api";
+import { Link, useNavigate, useSearchParams, useLocation } from "react-router-dom";
+import {
+  api,
+  saveSession,
+  consumeSessionExpiredMessage,
+  clearSessionExpiredMessage,
+  SESSION_EXPIRED_MESSAGE,
+} from "../api";
 import MedicalParticleBackground from "../components/auth/MedicalParticleBackground.jsx";
 
 export default function Login() {
@@ -17,14 +23,18 @@ export default function Login() {
   const [forgotModalOpen, setForgotModalOpen] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [showDeveloperDemo, setShowDeveloperDemo] = useState(false);
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState("");
 
   const navigate = useNavigate();
+  const location = useLocation();
 
   useEffect(() => {
     const exchangeCode = searchParams.get("exchangeCode");
     const errorParam = searchParams.get("error");
+    const notice = consumeSessionExpiredMessage();
 
     if (exchangeCode) {
+      setSessionExpiredNotice("");
       setGoogleLoading(true);
       setError("");
       api("/auth/exchange", {
@@ -43,13 +53,17 @@ export default function Login() {
         });
     } else if (errorParam) {
       setError(decodeURIComponent(errorParam));
+    } else if (notice || location.state?.sessionExpired) {
+      setSessionExpiredNotice(notice || location.state?.message || SESSION_EXPIRED_MESSAGE);
     }
-  }, [searchParams, navigate]);
+  }, [searchParams, navigate, location.state]);
 
   async function handleSubmit(e) {
     e.preventDefault();
     setError("");
     setResendSuccess("");
+    setSessionExpiredNotice("");
+    clearSessionExpiredMessage();
     setLoading(true);
     setRequiresVerification(false);
 
@@ -177,7 +191,7 @@ export default function Login() {
             <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 via-sky-600 to-teal-500 flex items-center justify-center shadow-md shadow-blue-500/25 shrink-0 text-white border border-white/40">
               <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path
-                  d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
+                  d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
                   fill="currentColor"
                   fillOpacity="0.95"
                 />
@@ -252,6 +266,26 @@ export default function Login() {
             </div>
           )}
 
+          {/* Session Expired Banner */}
+          {sessionExpiredNotice && !error && !requiresVerification && (
+            <div
+              role="alert"
+              className="mb-4 p-3 bg-amber-50/95 backdrop-blur-md text-amber-950 rounded-xl border border-amber-300/80 text-xs flex items-start gap-2 animate-in fade-in"
+            >
+              <span className="material-symbols-outlined text-[17px] text-amber-700 shrink-0 mt-0.5">
+                schedule
+              </span>
+              <div className="flex-1 font-semibold">{sessionExpiredNotice}</div>
+              <button
+                type="button"
+                onClick={() => setSessionExpiredNotice("")}
+                className="text-[10px] uppercase font-bold text-amber-800 hover:underline ml-1"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {/* Error Message */}
           {error && !requiresVerification && (
             <div className="mb-4 p-3 bg-red-50/90 backdrop-blur-md text-red-900 rounded-xl border border-red-200 text-xs flex items-start gap-2 animate-in fade-in">
@@ -285,6 +319,7 @@ export default function Login() {
                 <input
                   id="login-email"
                   type="email"
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => {
                     setEmail(e.target.value);
@@ -313,6 +348,7 @@ export default function Login() {
                 <input
                   id="login-password"
                   type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);

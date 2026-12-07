@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { api } from "../../api";
+import { getClinicTodayDateStr } from "../../utils/formatters";
 
 export default function DoctorRequestLeaveModal({ onRequestSubmitted, onClose }) {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getClinicTodayDateStr();
   const [date, setDate] = useState("");
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);

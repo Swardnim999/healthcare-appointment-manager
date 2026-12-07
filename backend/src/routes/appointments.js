@@ -2,13 +2,129 @@ import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import prisma from "../utils/db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
-import { generatePreVisitSummary, generatePostVisitSummary, normalizeUrgency } from "../services/llm.js";
-import { sendEmail } from "../services/email.js";
-import { createCalendarEvent, updateCalendarEvent, deleteCalendarEvent } from "../services/calendar.js";
+import {
+  generatePreVisitSummary,
+  generatePostVisitSummary,
+  normalizeUrgency,
+  resolveEffectiveAiUrgency,
+} from "../services/llm.js";
+import { sendEmailDetailed } from "../services/email.js";
+import {
+  createCalendarEventDetailed,
+  updateCalendarEventDetailed,
+  deleteCalendarEventDetailed,
+} from "../services/calendar.js";
 import { isValidDoctorSlotTime } from "./doctors.js";
 import { formatDoctorDisplayName } from "../utils/formatters.js";
 import { createNotificationOnce, NotificationType } from "../services/notifications.js";
 import { recordAuditEvent, recordSecurityEvent, AuditCategory, AuditAction } from "../services/audit.js";
+import {
+  addClinicDays,
+  clinicLocalToUtcDate,
+  formatClinicDateTime,
+  getClinicDateStr,
+} from "../utils/timezone.js";
+import { withDoctorLockTransaction } from "../utils/locking.js";
+import { classifyMedicationRegimen, resolvePrescriptionStartAt } from "../utils/medications.js";
+import { classifyAppointmentTemporal } from "../utils/appointmentClassification.js";
+import { summarizeEmailIntegration, summarizeCalendarIntegration } from "../utils/integrations.js";
+
+function serializeAppointment(appt) {
+  const preVisitSummary = safeParse(appt.preVisitSummary);
+  const prescription = safeParse(appt.prescription) || [];
+  const postVisitSummary = safeParse(appt.postVisitSummary);
+  const firstItem = Array.isArray(prescription) && prescription.length > 0 ? prescription[0] : null;
+  const earliestReminder = Array.isArray(appt.medicationReminders) && appt.medicationReminders.length > 0
+    ? appt.medicationReminders[0].createdAt
+    : null;
+  const { startAt, source } = resolvePrescriptionStartAt(firstItem, appt, earliestReminder);
+  const medicationRegimens = appt.status === "COMPLETED" && Array.isArray(prescription)
+    ? prescription
+        .filter((p) => p && p.drug)
+        .map((p) => ({
+          drug: p.drug,
+          dose: p.dose || "",
+          frequency: p.frequency || "",
+          ...classifyMedicationRegimen({
+            item: p,
+            appointment: appt,
+            earliestReminderCreatedAt: earliestReminder,
+          }),
+        }))
+    : [];
+  const { medicationReminders: _omitReminders, ...rest } = appt;
+
+  return {
+    ...rest,
+    temporalClassification: classifyAppointmentTemporal(appt),
+    urgency: resolveEffectiveAiUrgency(preVisitSummary, appt.urgency),
+    prescriptionStartAt: appt.status === "COMPLETED" && startAt ? startAt.toISOString() : null,
+    prescriptionStartSource: appt.status === "COMPLETED" ? source : null,
+    activeMedicationCount: medicationRegimens.filter((m) => m.status === "ACTIVE").length,
+    medicationRegimens,
+    preVisitSummary,
+    prescription,
+    postVisitSummary,
+  };
+}
+
+async function cleanupStaleSlotAtStart(tx, { doctorId, slotStart, now, excludeAppointmentId = null }) {
+  const stale = await tx.appointment.findMany({
+    where: {
+      doctorId,
+      slotStart,
+      ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+      OR: [
+        { status: "HELD", holdExpiresAt: null },
+        { status: "HELD", holdExpiresAt: { lte: now } },
+        { status: { in: ["CANCELLED", "CANCELLED_BY_LEAVE"] } },
+      ],
+    },
+    select: { id: true },
+  });
+
+  if (stale.length === 0) return;
+
+  const staleIds = stale.map((s) => s.id);
+  await tx.emailLog.updateMany({
+    where: { appointmentId: { in: staleIds } },
+    data: { appointmentId: null },
+  });
+  await tx.medicationReminder.deleteMany({
+    where: { appointmentId: { in: staleIds } },
+  });
+  await tx.appointment.deleteMany({
+    where: { id: { in: staleIds } },
+  });
+}
+
+async function cleanupInvalidOrExpiredHold(tx, { id, now }) {
+  const staleHold = await tx.appointment.findFirst({
+    where: {
+      id,
+      status: "HELD",
+      OR: [{ holdExpiresAt: null }, { holdExpiresAt: { lte: now } }],
+    },
+    select: { id: true },
+  });
+  if (!staleHold) return false;
+
+  await tx.emailLog.updateMany({
+    where: { appointmentId: id },
+    data: { appointmentId: null },
+  });
+  await tx.medicationReminder.deleteMany({
+    where: { appointmentId: id },
+  });
+  const deleted = await tx.appointment.deleteMany({
+    where: {
+      id,
+      status: "HELD",
+      OR: [{ holdExpiresAt: null }, { holdExpiresAt: { lte: now } }],
+    },
+  });
+  return deleted.count > 0;
+}
 
 const router = Router();
 const HOLD_TTL_MS = (Number(process.env.SLOT_HOLD_TTL_SECONDS) || 300) * 1000;
@@ -34,53 +150,55 @@ router.post("/hold", requireAuth, requireRole("PATIENT"), async (req, res) => {
   const { doctorId, slotStart } = req.body;
   if (!doctorId || !slotStart) return res.status(400).json({ error: "doctorId and slotStart required" });
 
-  const doctor = await prisma.doctorProfile.findUnique({ where: { id: doctorId } });
-  if (!doctor) return res.status(404).json({ error: "Doctor not found" });
-
   const start = new Date(slotStart);
-  const end = new Date(start.getTime() + doctor.slotDurationMin * 60 * 1000);
-
-  // Check if doctor is on leave on this date
-  const isoDate = start.toISOString().slice(0, 10);
-  const localDate = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-${String(start.getDate()).padStart(2, "0")}`;
-  const onLeave = await prisma.doctorLeave.findFirst({
-    where: {
-      doctorId,
-      OR: [{ date: isoDate }, { date: localDate }],
-    },
-  });
-  if (onLeave) {
-    return res.status(409).json({ error: "Doctor is on leave on this date" });
+  if (isNaN(start.getTime())) {
+    return res.status(400).json({ error: "Invalid slotStart timestamp" });
+  }
+  if (start.getTime() <= Date.now()) {
+    return res.status(400).json({ error: "Cannot hold an appointment slot in the past" });
   }
 
   try {
-    const held = await prisma.$transaction(async (tx) => {
-      // Clean up this exact slot if it is stale (an expired hold or previously cancelled appointment),
-      // releasing the unique constraint on (doctorId, slotStart) so it can be re-held/booked.
-      const stale = await tx.appointment.findMany({
+    const held = await withDoctorLockTransaction([doctorId], async (tx) => {
+      const doctor = await tx.doctorProfile.findUnique({ where: { id: doctorId } });
+      if (!doctor) {
+        throw new Error("DOCTOR_NOT_FOUND");
+      }
+
+      if (!isValidDoctorSlotTime(doctor, start)) {
+        throw new Error("INVALID_SLOT");
+      }
+
+      const end = new Date(start.getTime() + doctor.slotDurationMin * 60 * 1000);
+      const clinicDate = getClinicDateStr(start);
+      const onLeave = await tx.doctorLeave.findFirst({
+        where: { doctorId, date: clinicDate },
+      });
+      if (onLeave) {
+        throw new Error("ON_LEAVE");
+      }
+
+      const now = new Date();
+      // Remove stale records sitting at this exact unique (doctorId, slotStart) key
+      // (expired/invalid HELD rows or previously cancelled slots); historical COMPLETED records remain untouched.
+      await cleanupStaleSlotAtStart(tx, { doctorId, slotStart: start, now });
+
+      // Guard against overlapping active intervals (valid across slotDurationMin changes).
+      // Expired or missing-expiry HELD rows do not match `holdExpiresAt > now` and cannot block valid slots.
+      const overlapping = await tx.appointment.findFirst({
         where: {
           doctorId,
-          slotStart: start,
+          slotStart: { lt: end },
+          slotEnd: { gt: start },
           OR: [
-            { status: "HELD", holdExpiresAt: { lt: new Date() } },
-            { status: { in: ["CANCELLED", "CANCELLED_BY_LEAVE"] } },
+            { status: { in: ["BOOKED", "COMPLETED"] } },
+            { status: "HELD", holdExpiresAt: { gt: now } },
           ],
         },
         select: { id: true },
       });
-
-      if (stale.length > 0) {
-        const staleIds = stale.map((s) => s.id);
-        await tx.emailLog.updateMany({
-          where: { appointmentId: { in: staleIds } },
-          data: { appointmentId: null },
-        });
-        await tx.medicationReminder.deleteMany({
-          where: { appointmentId: { in: staleIds } },
-        });
-        await tx.appointment.deleteMany({
-          where: { id: { in: staleIds } },
-        });
+      if (overlapping) {
+        throw new Error("SLOT_CONFLICT");
       }
 
       return tx.appointment.create({
@@ -90,7 +208,7 @@ router.post("/hold", requireAuth, requireRole("PATIENT"), async (req, res) => {
           slotStart: start,
           slotEnd: end,
           status: "HELD",
-          holdExpiresAt: new Date(Date.now() + HOLD_TTL_MS),
+          holdExpiresAt: new Date(now.getTime() + HOLD_TTL_MS),
         },
       });
     });
@@ -106,7 +224,16 @@ router.post("/hold", requireAuth, requireRole("PATIENT"), async (req, res) => {
 
     res.status(201).json({ appointmentId: held.id, holdExpiresAt: held.holdExpiresAt });
   } catch (err) {
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+    if (err.message === "DOCTOR_NOT_FOUND") {
+      return res.status(404).json({ error: "Doctor not found" });
+    }
+    if (err.message === "INVALID_SLOT") {
+      return res.status(400).json({ error: "The selected time is not a valid appointment slot for this doctor" });
+    }
+    if (err.message === "ON_LEAVE") {
+      return res.status(409).json({ error: "Doctor is on leave on this date" });
+    }
+    if (err.message === "SLOT_CONFLICT" || (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002")) {
       return res.status(409).json({ error: "This slot was just taken by another patient. Please pick another slot." });
     }
     console.error(err);
@@ -128,79 +255,236 @@ router.post("/:id/confirm", requireAuth, requireRole("PATIENT"), async (req, res
     include: { doctor: { include: { user: true } }, patient: true },
   });
   if (!appt || appt.patientId !== req.user.id) return res.status(404).json({ error: "Appointment not found" });
+  if (appt.status === "BOOKED") return res.status(409).json({ error: "Appointment is already confirmed" });
+  if (appt.status === "CANCELLED_BY_LEAVE") {
+    return res.status(409).json({ error: "Doctor is on leave on this date. Please select another slot." });
+  }
   if (appt.status !== "HELD") return res.status(400).json({ error: "Appointment is not in a holdable state" });
-  if (appt.holdExpiresAt && appt.holdExpiresAt < new Date()) {
-    await prisma.appointment.delete({ where: { id } });
-    return res.status(410).json({ error: "Your slot hold expired. Please select a slot again." });
+
+  const preCheckNow = new Date();
+  const hasInvalidOrExpiredPreCheck =
+    !appt.holdExpiresAt ||
+    isNaN(new Date(appt.holdExpiresAt).getTime()) ||
+    appt.holdExpiresAt <= preCheckNow;
+
+  if (hasInvalidOrExpiredPreCheck) {
+    const preCleanupOutcome = await withDoctorLockTransaction([appt.doctorId], async (tx) => {
+      const current = await tx.appointment.findUnique({ where: { id } });
+      if (!current || current.patientId !== req.user.id) return "NOT_FOUND";
+      if (current.status === "BOOKED") return "ALREADY_BOOKED";
+      if (current.status === "CANCELLED_BY_LEAVE") return "CANCELLED_BY_LEAVE";
+      if (current.status !== "HELD") return "INVALID_STATUS";
+
+      const txNow = new Date();
+      if (
+        !current.holdExpiresAt ||
+        isNaN(new Date(current.holdExpiresAt).getTime()) ||
+        current.holdExpiresAt <= txNow
+      ) {
+        await cleanupInvalidOrExpiredHold(tx, { id, now: txNow });
+        return "EXPIRED";
+      }
+      return "ACTIVE";
+    });
+
+    if (preCleanupOutcome === "NOT_FOUND") return res.status(404).json({ error: "Appointment not found" });
+    if (preCleanupOutcome === "ALREADY_BOOKED") return res.status(409).json({ error: "Appointment is already confirmed" });
+    if (preCleanupOutcome === "CANCELLED_BY_LEAVE") {
+      return res.status(409).json({ error: "Doctor is on leave on this date. Please select another slot." });
+    }
+    if (preCleanupOutcome === "INVALID_STATUS") {
+      return res.status(400).json({ error: "Appointment is not in a holdable state" });
+    }
+    if (preCleanupOutcome === "EXPIRED") {
+      return res.status(410).json({ error: "Your slot hold expired or is invalid. Please select a slot again." });
+    }
   }
 
-  // Re-check doctor leave before confirming
-  const apptIsoDate = appt.slotStart.toISOString().slice(0, 10);
-  const apptLocalDate = `${appt.slotStart.getFullYear()}-${String(appt.slotStart.getMonth() + 1).padStart(2, "0")}-${String(appt.slotStart.getDate()).padStart(2, "0")}`;
+  // Fast pre-check for doctor leave before calling Gemini
+  const apptClinicDate = getClinicDateStr(appt.slotStart);
   const doctorOnLeave = await prisma.doctorLeave.findFirst({
-    where: {
-      doctorId: appt.doctorId,
-      OR: [{ date: apptIsoDate }, { date: apptLocalDate }],
-    },
+    where: { doctorId: appt.doctorId, date: apptClinicDate },
   });
   if (doctorOnLeave) {
-    await prisma.appointment.update({
-      where: { id },
-      data: { status: "CANCELLED_BY_LEAVE", holdExpiresAt: null },
+    const leaveOutcome = await withDoctorLockTransaction([appt.doctorId], async (tx) => {
+      const current = await tx.appointment.findUnique({ where: { id } });
+      if (!current || current.patientId !== req.user.id) return "NOT_FOUND";
+      if (current.status === "BOOKED") return "ALREADY_BOOKED";
+      if (current.status === "CANCELLED_BY_LEAVE") return "CANCELLED_BY_LEAVE";
+      if (current.status === "HELD") {
+        await tx.appointment.updateMany({
+          where: { id, status: "HELD" },
+          data: { status: "CANCELLED_BY_LEAVE", holdExpiresAt: null },
+        });
+        return "CANCELLED_BY_LEAVE";
+      }
+      return "INVALID_STATUS";
     });
+    if (leaveOutcome === "NOT_FOUND") return res.status(404).json({ error: "Appointment not found" });
+    if (leaveOutcome === "ALREADY_BOOKED") return res.status(409).json({ error: "Appointment is already confirmed" });
+    if (leaveOutcome === "INVALID_STATUS") return res.status(400).json({ error: "Appointment is not in a holdable state" });
     return res.status(409).json({ error: "Doctor is on leave on this date. Please select another slot." });
   }
 
-  // LLM call — wrapped so failures never break the booking.
+  // LLM call — kept outside database locks/transactions so network latency never blocks DB rows.
   const aiSummary = await generatePreVisitSummary(symptomText || "No symptoms provided");
+  const assessedUrgency = aiSummary._aiFailed ? null : normalizeUrgency(aiSummary.urgency);
 
-  const updated = await prisma.appointment.update({
-    where: { id },
-    data: {
-      status: "BOOKED",
-      symptomText,
-      preVisitSummary: JSON.stringify(aiSummary),
-      urgency: normalizeUrgency(aiSummary.urgency),
-      holdExpiresAt: null,
-    },
+  // Atomic conditional HELD -> BOOKED transition coordinated by per-doctor lock
+  const transition = await withDoctorLockTransaction([appt.doctorId], async (tx) => {
+    const current = await tx.appointment.findUnique({ where: { id } });
+    if (!current || current.patientId !== req.user.id) {
+      return { outcome: "NOT_FOUND" };
+    }
+    if (current.status === "BOOKED") {
+      return { outcome: "ALREADY_BOOKED" };
+    }
+    if (current.status === "CANCELLED_BY_LEAVE") {
+      return { outcome: "CANCELLED_BY_LEAVE" };
+    }
+    if (current.status !== "HELD") {
+      return { outcome: "INVALID_STATUS" };
+    }
+
+    const txNow = new Date();
+    if (
+      !current.holdExpiresAt ||
+      isNaN(new Date(current.holdExpiresAt).getTime()) ||
+      current.holdExpiresAt <= txNow
+    ) {
+      await cleanupInvalidOrExpiredHold(tx, { id, now: txNow });
+      return { outcome: "EXPIRED" };
+    }
+
+    const leaveInTx = await tx.doctorLeave.findFirst({
+      where: { doctorId: current.doctorId, date: apptClinicDate },
+    });
+    if (leaveInTx) {
+      await tx.appointment.updateMany({
+        where: { id, status: "HELD" },
+        data: { status: "CANCELLED_BY_LEAVE", holdExpiresAt: null },
+      });
+      return { outcome: "CANCELLED_BY_LEAVE" };
+    }
+
+    const overlappingActive = await tx.appointment.findFirst({
+      where: {
+        doctorId: current.doctorId,
+        id: { not: id },
+        slotStart: { lt: current.slotEnd },
+        slotEnd: { gt: current.slotStart },
+        OR: [
+          { status: { in: ["BOOKED", "COMPLETED"] } },
+          { status: "HELD", holdExpiresAt: { gt: txNow } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (overlappingActive) {
+      return { outcome: "CONFLICT" };
+    }
+
+    const claim = await tx.appointment.updateMany({
+      where: {
+        id,
+        patientId: req.user.id,
+        status: "HELD",
+        holdExpiresAt: { gt: txNow },
+      },
+      data: {
+        status: "BOOKED",
+        symptomText,
+        preVisitSummary: JSON.stringify(aiSummary),
+        urgency: assessedUrgency,
+        holdExpiresAt: null,
+      },
+    });
+
+    if (claim.count === 0) {
+      return { outcome: "CONFLICT" };
+    }
+
+    const updatedAppt = await tx.appointment.findUnique({ where: { id } });
+    return { outcome: "BOOKED", updatedAppt };
   });
 
-  // Fire-and-forget-ish side effects (awaited, but individually try/caught
-  // inside each service so one failing doesn't block the others).
-  const when = appt.slotStart.toLocaleString();
+  if (transition.outcome === "NOT_FOUND") {
+    return res.status(404).json({ error: "Appointment not found" });
+  }
+  if (transition.outcome === "EXPIRED") {
+    return res.status(410).json({ error: "Your slot hold expired or is invalid. Please select a slot again." });
+  }
+  if (transition.outcome === "CANCELLED_BY_LEAVE") {
+    return res.status(409).json({ error: "Doctor is on leave on this date. Please select another slot." });
+  }
+  if (transition.outcome === "ALREADY_BOOKED" || transition.outcome === "CONFLICT") {
+    return res.status(409).json({ error: "Appointment was already confirmed or is no longer held." });
+  }
+  if (transition.outcome === "INVALID_STATUS") {
+    return res.status(400).json({ error: "Appointment is not in a holdable state" });
+  }
+
+  const updated = transition.updatedAppt;
+
+  // Side effects run ONLY after the atomic HELD -> BOOKED transition succeeds.
+  const when = formatClinicDateTime(appt.slotStart);
   const doctorDisplayName = formatDoctorDisplayName(appt.doctor.user.name);
-  await sendEmail({
-    to: appt.patient.email,
-    subject: "Appointment Confirmed",
-    text: `Your appointment with ${doctorDisplayName} is confirmed for ${when}.`,
-    type: "BOOKING_CONFIRMATION",
-    appointmentId: id,
-  });
-  await sendEmail({
-    to: appt.doctor.user.email,
-    subject: "New Appointment Booked",
-    text: `New appointment with ${appt.patient.name} on ${when}. Urgency: ${aiSummary.urgency}. Chief complaint: ${aiSummary.chiefComplaint}`,
-    type: "BOOKING_CONFIRMATION",
-    appointmentId: id,
-  });
+  const isAiAssessed = !aiSummary._aiFailed && Boolean(assessedUrgency);
+  const urgencyText = isAiAssessed
+    ? `AI-Assessed Urgency: ${assessedUrgency}`
+    : "AI assessment unavailable — clinician review required";
 
-  const patientEventId = await createCalendarEvent(appt.patientId, {
+  let patientEmailOutcome = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
+  let doctorEmailOutcome = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
+  try {
+    patientEmailOutcome = await sendEmailDetailed({
+      to: appt.patient.email,
+      subject: "Appointment Confirmed",
+      text: `Your appointment with ${doctorDisplayName} is confirmed for ${when}.`,
+      type: "BOOKING_CONFIRMATION",
+      appointmentId: id,
+    });
+  } catch (emailErr) {
+    console.error("[appointments] Patient confirmation email failed (non-blocking):", emailErr.message);
+  }
+  try {
+    doctorEmailOutcome = await sendEmailDetailed({
+      to: appt.doctor.user.email,
+      subject: "New Appointment Booked",
+      text: `New appointment with ${appt.patient.name} on ${when}. ${urgencyText}. Intake summary: ${aiSummary.chiefComplaint}`,
+      type: "BOOKING_CONFIRMATION",
+      appointmentId: id,
+    });
+  } catch (emailErr) {
+    console.error("[appointments] Doctor confirmation email failed (non-blocking):", emailErr.message);
+  }
+
+  const patientCalOutcome = await createCalendarEventDetailed(appt.patientId, {
     summary: `Appointment with ${doctorDisplayName}`,
-    description: `Clinic visit. Chief complaint: ${aiSummary.chiefComplaint || "N/A"}`,
+    description: `Clinic visit. Intake summary: ${aiSummary.chiefComplaint || "N/A"}`,
     start: appt.slotStart,
     end: appt.slotEnd,
   });
-  const doctorEventId = await createCalendarEvent(appt.doctor.userId, {
+  const doctorCalOutcome = await createCalendarEventDetailed(appt.doctor.userId, {
     summary: `Patient: ${appt.patient.name}`,
-    description: `Urgency: ${aiSummary.urgency}. ${aiSummary.chiefComplaint || ""}`,
+    description: `${urgencyText}. ${aiSummary.chiefComplaint || ""}`,
     start: appt.slotStart,
     end: appt.slotEnd,
   });
+  const patientEventId = patientCalOutcome.eventId;
+  const doctorEventId = doctorCalOutcome.eventId;
 
-  await prisma.appointment.update({
-    where: { id },
+  const calAttach = await prisma.appointment.updateMany({
+    where: { id, status: "BOOKED" },
     data: { patientCalendarEventId: patientEventId, doctorCalendarEventId: doctorEventId },
   });
+  if (calAttach.count === 0) {
+    if (patientEventId) await deleteCalendarEventDetailed(appt.patientId, patientEventId);
+    if (doctorEventId) await deleteCalendarEventDetailed(appt.doctor.userId, doctorEventId);
+  } else {
+    updated.patientCalendarEventId = patientEventId;
+    updated.doctorCalendarEventId = doctorEventId;
+  }
 
   // In-app Notifications
   try {
@@ -223,7 +507,7 @@ router.post("/:id/confirm", requireAuth, requireRole("PATIENT"), async (req, res
       recipientId: appt.doctor.userId,
       type: NotificationType.APPOINTMENT_BOOKED,
       title: "New Appointment Booked",
-      message: `Patient ${appt.patient.name} booked an appointment on ${when}. Urgency: ${aiSummary.urgency}.`,
+      message: `Patient ${appt.patient.name} booked an appointment on ${when}. ${urgencyText}.`,
       relatedEntityId: id,
       relatedEntityType: "APPOINTMENT",
       actionUrl: `/doctor/appointments/${id}`,
@@ -232,6 +516,17 @@ router.post("/:id/confirm", requireAuth, requireRole("PATIENT"), async (req, res
   } catch (notifErr) {
     console.error("[appointments] Doctor booking notification failed (non-blocking):", notifErr.message);
   }
+
+  const integrations = {
+    email: summarizeEmailIntegration({
+      patient: patientEmailOutcome,
+      doctor: doctorEmailOutcome,
+    }),
+    calendar: summarizeCalendarIntegration({
+      patient: patientCalOutcome,
+      doctor: doctorCalOutcome,
+    }),
+  };
 
   await recordAuditEvent({
     req,
@@ -245,11 +540,19 @@ router.post("/:id/confirm", requireAuth, requireRole("PATIENT"), async (req, res
       doctorId: appt.doctorId,
       doctorUserId: appt.doctor.userId,
       slotStart: appt.slotStart.toISOString(),
-      urgency: aiSummary.urgency,
+      urgency: assessedUrgency,
+      aiAssessmentFailed: Boolean(aiSummary._aiFailed),
+      emailStatus: integrations.email.status,
+      calendarStatus: integrations.calendar.status,
     },
   });
 
-  res.json({ ...updated, preVisitSummary: aiSummary });
+  res.json({
+    ...serializeAppointment(updated),
+    urgency: assessedUrgency,
+    preVisitSummary: aiSummary,
+    integrations,
+  });
 });
 
 // Doctor's appointments with pre-visit AI summary, parsed prescription, and post-visit summary
@@ -264,30 +567,26 @@ router.get("/doctor/mine", requireAuth, requireRole("DOCTOR"), async (req, res) 
 
   const appts = await prisma.appointment.findMany({
     where: { doctorId: doctorProfile.id, status: statusFilter },
-    include: { patient: { select: { id: true, name: true, email: true } } },
+    include: {
+      patient: { select: { id: true, name: true, email: true } },
+      medicationReminders: { select: { createdAt: true }, orderBy: { createdAt: "asc" }, take: 1 },
+    },
     orderBy: { slotStart: "asc" },
   });
-  res.json(appts.map((a) => ({
-    ...a,
-    preVisitSummary: safeParse(a.preVisitSummary),
-    prescription: safeParse(a.prescription) || [],
-    postVisitSummary: safeParse(a.postVisitSummary),
-  })));
+  res.json(appts.map(serializeAppointment));
 });
 
 // Patient's own appointments
 router.get("/patient/mine", requireAuth, requireRole("PATIENT"), async (req, res) => {
   const appts = await prisma.appointment.findMany({
     where: { patientId: req.user.id, status: { in: ["BOOKED", "COMPLETED"] } },
-    include: { doctor: { include: { user: { select: { id: true, name: true, email: true } } } } },
+    include: {
+      doctor: { include: { user: { select: { id: true, name: true, email: true } } } },
+      medicationReminders: { select: { createdAt: true }, orderBy: { createdAt: "asc" }, take: 1 },
+    },
     orderBy: { slotStart: "asc" },
   });
-  res.json(appts.map((a) => ({
-    ...a,
-    preVisitSummary: safeParse(a.preVisitSummary),
-    prescription: safeParse(a.prescription) || [],
-    postVisitSummary: safeParse(a.postVisitSummary),
-  })));
+  res.json(appts.map(serializeAppointment));
 });
 
 /**
@@ -336,12 +635,7 @@ router.get("/:id", requireAuth, async (req, res) => {
     return res.status(403).json({ error: "Not authorized to access this appointment" });
   }
 
-  res.json({
-    ...appt,
-    preVisitSummary: safeParse(appt.preVisitSummary),
-    prescription: safeParse(appt.prescription) || [],
-    postVisitSummary: safeParse(appt.postVisitSummary),
-  });
+  res.json(serializeAppointment(appt));
 });
 
 /**
@@ -418,12 +712,7 @@ router.patch("/:id/draft", requireAuth, requireRole("DOCTOR"), async (req, res) 
 
   res.json({
     success: true,
-    appointment: {
-      ...updated,
-      preVisitSummary: safeParse(updated.preVisitSummary),
-      prescription: safeParse(updated.prescription) || [],
-      postVisitSummary: safeParse(updated.postVisitSummary),
-    },
+    appointment: serializeAppointment(updated),
   });
 });
 
@@ -478,33 +767,28 @@ router.post("/:id/complete", requireAuth, requireRole("DOCTOR"), async (req, res
 
   const aiSummary = await generatePostVisitSummary(clinicalNotes || "", cleanedPrescription);
 
-  const updateResult = await prisma.appointment.updateMany({
-    where: { id, status: "BOOKED" },
-    data: {
-      status: "COMPLETED",
-      clinicalNotes: clinicalNotes || "",
-      prescription: JSON.stringify(cleanedPrescription),
-      postVisitSummary: JSON.stringify(aiSummary),
-    },
-  });
+  const completedAt = new Date();
+  const prescriptionStartDateStr = getClinicDateStr(completedAt);
+  const stampedPrescription = cleanedPrescription.map((med) => ({
+    ...med,
+    prescribedAt: completedAt.toISOString(),
+  }));
 
-  if (updateResult.count === 0) {
-    return res.status(400).json({ error: "Appointment is already completed or cannot be modified" });
-  }
-
-  const updatedAppt = await prisma.appointment.findUnique({ where: { id } });
-
-  // Schedule medication reminders distributed reasonably across waking hours (08:00 -> 22:00)
+  // Schedule medication reminders in clinic timezone across waking hours (08:00 -> 22:00),
+  // omitting elapsed first-day dose times and never exceeding the prescribed duration.
   const reminders = [];
-  for (const med of cleanedPrescription) {
+  for (const med of stampedPrescription) {
     const timesPerDay = parseFrequencyToTimesPerDay(med.frequency);
     const doseHours = calculateDailyDoseHours(timesPerDay);
     const days = Number(med.days) || 1;
     for (let d = 0; d < days; d++) {
+      const targetDateStr = addClinicDays(prescriptionStartDateStr, d);
       for (const hour of doseHours) {
-        const scheduledAt = new Date();
-        scheduledAt.setDate(scheduledAt.getDate() + d);
-        scheduledAt.setHours(hour, 0, 0, 0);
+        const hhmm = `${String(hour).padStart(2, "0")}:00`;
+        const scheduledAt = clinicLocalToUtcDate(targetDateStr, hhmm);
+        if (scheduledAt.getTime() <= completedAt.getTime()) {
+          continue;
+        }
         reminders.push({
           appointmentId: id,
           drugName: med.drug,
@@ -514,16 +798,41 @@ router.post("/:id/complete", requireAuth, requireRole("DOCTOR"), async (req, res
       }
     }
   }
-  if (reminders.length) {
-    await prisma.medicationReminder.createMany({ data: reminders });
+
+  const completionTx = await withDoctorLockTransaction([appt.doctorId], async (tx) => {
+    const updateResult = await tx.appointment.updateMany({
+      where: { id, doctorId: doctorProfile.id, status: "BOOKED" },
+      data: {
+        status: "COMPLETED",
+        clinicalNotes: clinicalNotes || "",
+        prescription: JSON.stringify(stampedPrescription),
+        postVisitSummary: JSON.stringify(aiSummary),
+      },
+    });
+    if (updateResult.count === 0) {
+      return null;
+    }
+
+    if (reminders.length) {
+      await tx.medicationReminder.createMany({ data: reminders });
+    }
+    return tx.appointment.findUnique({ where: { id } });
+  });
+
+  if (!completionTx) {
+    return res.status(400).json({ error: "Appointment is already completed or cannot be modified" });
   }
+  const updatedAppt = completionTx;
 
   const doctorDisplayName = formatDoctorDisplayName(appt.doctor.user?.name || "Doctor");
 
-  // Format email body with post-visit care plan and prescription details
+  // Format email body distinguishing AI-generated summary vs fallback standard discharge note
   let emailBody = `Hello ${appt.patient.name},\n\nYour consultation with ${doctorDisplayName} has been completed.\n\n`;
   if (aiSummary.summary) {
-    emailBody += `CLINICAL SUMMARY:\n${aiSummary.summary}\n\n`;
+    const summaryHeading = aiSummary._aiFailed
+      ? "DISCHARGE CARE NOTE (AI summary unavailable — refer to prescription and clinician notes):"
+      : "CLINICAL SUMMARY (AI-Assisted Care Plan):";
+    emailBody += `${summaryHeading}\n${aiSummary.summary}\n\n`;
   }
   if (cleanedPrescription.length > 0) {
     emailBody += `PRESCRIBED MEDICATIONS & DOSING SCHEDULE:\n`;
@@ -541,8 +850,9 @@ router.post("/:id/complete", requireAuth, requireRole("DOCTOR"), async (req, res
   }
   emailBody += `You can view your complete medical record and medication schedule in your Vitalis Health dashboard.\n\nThank you,\nVitalis Health Clinical Care Team`;
 
+  let completeEmailOutcome = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
   try {
-    await sendEmail({
+    completeEmailOutcome = await sendEmailDetailed({
       to: appt.patient.email,
       subject: "Vitalis Health — Consultation Summary & Care Plan",
       text: emailBody,
@@ -634,10 +944,13 @@ router.post("/:id/complete", requireAuth, requireRole("DOCTOR"), async (req, res
   }
 
   res.json({
-    ...updatedAppt,
-    prescription: cleanedPrescription,
+    ...serializeAppointment(updatedAppt),
+    prescription: stampedPrescription,
     postVisitSummary: aiSummary,
     reminderCount: reminders.length,
+    integrations: {
+      email: summarizeEmailIntegration({ patient: completeEmailOutcome }),
+    },
   });
 });
 
@@ -669,35 +982,54 @@ router.post("/:id/cancel", requireAuth, async (req, res) => {
     return res.status(400).json({ error: `Cannot cancel appointment in '${appt.status}' status` });
   }
 
-  const updated = await prisma.appointment.update({
-    where: { id },
-    data: { status: "CANCELLED" },
+  const cancelOutcome = await withDoctorLockTransaction([appt.doctorId], async (tx) => {
+    const current = await tx.appointment.findUnique({ where: { id } });
+    if (!current) return { outcome: "NOT_FOUND" };
+    if (current.status !== "BOOKED") return { outcome: "INVALID_STATUS", status: current.status };
+
+    const claimed = await tx.appointment.updateMany({
+      where: { id, status: "BOOKED" },
+      data: { status: "CANCELLED" },
+    });
+    if (claimed.count === 0) return { outcome: "INVALID_STATUS", status: current.status };
+
+    await tx.medicationReminder.deleteMany({
+      where: { appointmentId: id },
+    });
+    return { outcome: "CANCELLED", current };
   });
 
-  await prisma.medicationReminder.deleteMany({
-    where: { appointmentId: id },
-  });
+  if (cancelOutcome.outcome === "NOT_FOUND") {
+    return res.status(404).json({ error: "Appointment not found" });
+  }
+  if (cancelOutcome.outcome !== "CANCELLED") {
+    return res.status(400).json({ error: `Cannot cancel appointment in '${cancelOutcome.status}' status` });
+  }
 
   // Google Calendar event cleanup
+  let patientCalDelete = { status: "NOT_CONNECTED", deleted: false };
+  let doctorCalDelete = { status: "NOT_CONNECTED", deleted: false };
   try {
-    await deleteCalendarEvent(appt.patientId, appt.patientCalendarEventId);
-    await deleteCalendarEvent(appt.doctor.userId, appt.doctorCalendarEventId);
+    patientCalDelete = await deleteCalendarEventDetailed(appt.patientId, appt.patientCalendarEventId);
+    doctorCalDelete = await deleteCalendarEventDetailed(appt.doctor.userId, appt.doctorCalendarEventId);
   } catch (calErr) {
     console.error("[cancel] Google Calendar deletion failed (non-blocking):", calErr.message);
   }
 
   // Email notifications
-  const formattedWhen = appt.slotStart.toLocaleString();
+  const formattedWhen = formatClinicDateTime(appt.slotStart);
   const doctorDisplayName = formatDoctorDisplayName(appt.doctor.user?.name || "Doctor");
+  let patientCancelEmail = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
+  let doctorCancelEmail = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
   try {
-    await sendEmail({
+    patientCancelEmail = await sendEmailDetailed({
       to: appt.patient.email,
       subject: "Appointment Cancelled",
       text: `Your appointment with ${doctorDisplayName} on ${formattedWhen} has been cancelled.`,
       type: "CANCELLATION",
       appointmentId: appt.id,
     });
-    await sendEmail({
+    doctorCancelEmail = await sendEmailDetailed({
       to: appt.doctor.user.email,
       subject: "Appointment Cancelled",
       text: `Appointment with ${appt.patient.name} on ${formattedWhen} has been cancelled.`,
@@ -755,7 +1087,18 @@ router.post("/:id/cancel", requireAuth, async (req, res) => {
     },
   });
 
-  res.json({ status: "CANCELLED" });
+  const integrations = {
+    email: summarizeEmailIntegration({
+      patient: patientCancelEmail,
+      doctor: doctorCancelEmail,
+    }),
+    calendar: summarizeCalendarIntegration({
+      patient: patientCalDelete,
+      doctor: doctorCalDelete,
+    }),
+  };
+
+  res.json({ status: "CANCELLED", integrations });
 });
 
 // Reschedule appointment
@@ -794,120 +1137,181 @@ router.post("/:id/reschedule", requireAuth, async (req, res) => {
   }
 
   const targetDoctorId = newDoctorId || appt.doctorId;
-  const targetDoctor = targetDoctorId === appt.doctorId
-    ? appt.doctor
-    : await prisma.doctorProfile.findUnique({ where: { id: targetDoctorId }, include: { user: true } });
-  if (!targetDoctor) return res.status(404).json({ error: "Target doctor not found" });
 
   const newStart = new Date(newSlotStart);
   if (isNaN(newStart.getTime())) {
     return res.status(400).json({ error: "Invalid newSlotStart date" });
   }
-
-  // Validate that the slot matches doctor's working schedule and slot duration
-  if (!isValidDoctorSlotTime(targetDoctor, newStart)) {
-    return res.status(400).json({ error: "The selected time is not a valid appointment slot for this doctor" });
+  if (newStart.getTime() <= Date.now()) {
+    return res.status(400).json({ error: "Cannot reschedule to a past appointment slot" });
   }
 
-  const newEnd = new Date(newStart.getTime() + targetDoctor.slotDurationMin * 60 * 1000);
-
-  // Check doctor leave on the new date
-  const isoDate = newStart.toISOString().slice(0, 10);
-  const localDate = `${newStart.getFullYear()}-${String(newStart.getMonth() + 1).padStart(2, "0")}-${String(newStart.getDate()).padStart(2, "0")}`;
-  const onLeave = await prisma.doctorLeave.findFirst({
-    where: {
-      doctorId: targetDoctorId,
-      OR: [{ date: isoDate }, { date: localDate }],
-    },
-  });
-  if (onLeave) {
-    return res.status(409).json({ error: "Doctor is on leave on the selected date" });
-  }
-
+  let updated;
+  let targetDoctor;
+  let newEnd;
   try {
-    const updated = await prisma.$transaction(async (tx) => {
-      // 1. Clean up stale records (expired holds, cancelled) at the target slot if any
-      const stale = await tx.appointment.findMany({
-        where: {
-          doctorId: targetDoctorId,
-          slotStart: newStart,
-          id: { not: appt.id },
-          OR: [
-            { status: "HELD", holdExpiresAt: { lt: new Date() } },
-            { status: { in: ["CANCELLED", "CANCELLED_BY_LEAVE"] } },
-          ],
-        },
-        select: { id: true },
-      });
-
-      if (stale.length > 0) {
-        const staleIds = stale.map((s) => s.id);
-        await tx.emailLog.updateMany({
-          where: { appointmentId: { in: staleIds } },
-          data: { appointmentId: null },
-        });
-        await tx.medicationReminder.deleteMany({
-          where: { appointmentId: { in: staleIds } },
-        });
-        await tx.appointment.deleteMany({
-          where: { id: { in: staleIds } },
-        });
+    const txResult = await withDoctorLockTransaction([appt.doctorId, targetDoctorId], async (tx) => {
+      const currentAppt = await tx.appointment.findUnique({ where: { id: appt.id } });
+      if (!currentAppt) {
+        throw new Error("APPT_NOT_FOUND");
+      }
+      if (currentAppt.status !== "BOOKED") {
+        const stateErr = new Error("APPT_NOT_BOOKED");
+        stateErr.currentStatus = currentAppt.status;
+        throw stateErr;
       }
 
-      // 2. Check for active conflicts at target slot
+      const lockedDoctor = await tx.doctorProfile.findUnique({
+        where: { id: targetDoctorId },
+        include: { user: true },
+      });
+      if (!lockedDoctor) {
+        throw new Error("DOCTOR_NOT_FOUND");
+      }
+
+      // Validate that the slot matches doctor's working schedule and slot duration using locked state
+      if (!isValidDoctorSlotTime(lockedDoctor, newStart)) {
+        throw new Error("INVALID_SLOT");
+      }
+
+      const computedNewEnd = new Date(newStart.getTime() + lockedDoctor.slotDurationMin * 60 * 1000);
+      const clinicDate = getClinicDateStr(newStart);
+      const onLeave = await tx.doctorLeave.findFirst({
+        where: { doctorId: targetDoctorId, date: clinicDate },
+      });
+      if (onLeave) {
+        throw new Error("ON_LEAVE");
+      }
+
+      const now = new Date();
+      // 1. Clean up stale records at this exact unique target slot
+      await cleanupStaleSlotAtStart(tx, {
+        doctorId: targetDoctorId,
+        slotStart: newStart,
+        now,
+        excludeAppointmentId: appt.id,
+      });
+
+      // 2. Check for active conflicts or interval overlaps at target slot
       const conflicting = await tx.appointment.findFirst({
         where: {
           doctorId: targetDoctorId,
-          slotStart: newStart,
+          slotStart: { lt: computedNewEnd },
+          slotEnd: { gt: newStart },
           id: { not: appt.id },
           OR: [
             { status: { in: ["BOOKED", "COMPLETED"] } },
-            { status: "HELD", holdExpiresAt: { gt: new Date() } },
+            { status: "HELD", holdExpiresAt: { gt: now } },
           ],
         },
+        select: { id: true },
       });
       if (conflicting) {
         throw new Error("SLOT_CONFLICT");
       }
 
       // 3. Atomically update the appointment to the new slot
-      return tx.appointment.update({
-        where: { id: appt.id },
+      const claimed = await tx.appointment.updateMany({
+        where: { id: appt.id, status: "BOOKED" },
         data: {
           doctorId: targetDoctorId,
           slotStart: newStart,
-          slotEnd: newEnd,
+          slotEnd: computedNewEnd,
         },
       });
-    });
+      if (claimed.count === 0) {
+        throw new Error("APPT_NOT_BOOKED");
+      }
 
-    // Side-effects outside transaction: Google Calendar & Email failures must NOT roll back DB or return 500
+      const updatedAppt = await tx.appointment.findUnique({ where: { id: appt.id } });
+      return { updatedAppt, lockedDoctor, computedNewEnd };
+    });
+    updated = txResult.updatedAppt;
+    targetDoctor = txResult.lockedDoctor;
+    newEnd = txResult.computedNewEnd;
+  } catch (err) {
+    if (err.message === "APPT_NOT_FOUND") {
+      return res.status(404).json({ error: "Appointment not found" });
+    }
+    if (err.message === "DOCTOR_NOT_FOUND") {
+      return res.status(404).json({ error: "Target doctor not found" });
+    }
+    if (err.message === "APPT_NOT_BOOKED") {
+      return res.status(400).json({ error: `Appointment in '${err.currentStatus || appt.status}' status cannot be rescheduled` });
+    }
+    if (err.message === "INVALID_SLOT") {
+      return res.status(400).json({ error: "The selected time is not a valid appointment slot for this doctor" });
+    }
+    if (err.message === "ON_LEAVE") {
+      return res.status(409).json({ error: "Doctor is on leave on the selected date" });
+    }
+    if (err.message === "SLOT_CONFLICT" || (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002")) {
+      return res.status(409).json({ error: "The selected slot is already taken. Please choose another slot." });
+    }
+    console.error("[reschedule error]", err);
+    return res.status(500).json({ error: "Failed to reschedule appointment" });
+  }
+
+  {
+    // Side-effects outside lock/transaction: Google Calendar & Email failures must NOT roll back DB or return 500
+    const isCrossDoctor = targetDoctor.id !== appt.doctorId;
+    const targetDoctorDisplayName = formatDoctorDisplayName(targetDoctor.user.name);
+    let patientCalOutcome = { status: "NOT_CONNECTED", eventId: appt.patientCalendarEventId || null };
+    let doctorCalOutcome = { status: "NOT_CONNECTED", eventId: isCrossDoctor ? null : (appt.doctorCalendarEventId || null) };
+    let previousDoctorCalDelete = null;
+
     try {
-      await updateCalendarEvent(appt.patientId, appt.patientCalendarEventId, {
-        summary: `Appointment with Dr. ${targetDoctor.user.name}`,
+      patientCalOutcome = await updateCalendarEventDetailed(appt.patientId, appt.patientCalendarEventId, {
+        summary: `Appointment with ${targetDoctorDisplayName}`,
         start: newStart,
         end: newEnd,
       });
-      await updateCalendarEvent(targetDoctor.userId, appt.doctorCalendarEventId, {
-        summary: `Patient: ${appt.patient.name}`,
-        start: newStart,
-        end: newEnd,
-      });
+
+      if (isCrossDoctor) {
+        if (appt.doctorCalendarEventId) {
+          previousDoctorCalDelete = await deleteCalendarEventDetailed(appt.doctor.userId, appt.doctorCalendarEventId);
+        }
+        doctorCalOutcome = await createCalendarEventDetailed(targetDoctor.userId, {
+          summary: `Patient: ${appt.patient.name}`,
+          description: `Rescheduled appointment. ${appt.symptomText ? `Symptoms: ${appt.symptomText}` : ""}`.trim(),
+          start: newStart,
+          end: newEnd,
+        });
+        const newDoctorEventId = doctorCalOutcome.eventId || null;
+        const calAttach = await prisma.appointment.updateMany({
+          where: { id: appt.id, status: "BOOKED", doctorId: targetDoctor.id, slotStart: newStart },
+          data: { doctorCalendarEventId: newDoctorEventId },
+        });
+        if (calAttach.count === 0) {
+          if (newDoctorEventId) {
+            await deleteCalendarEventDetailed(targetDoctor.userId, newDoctorEventId);
+          }
+        } else {
+          updated.doctorCalendarEventId = newDoctorEventId;
+        }
+      } else {
+        doctorCalOutcome = await updateCalendarEventDetailed(targetDoctor.userId, appt.doctorCalendarEventId, {
+          summary: `Patient: ${appt.patient.name}`,
+          start: newStart,
+          end: newEnd,
+        });
+      }
     } catch (calErr) {
       console.error("[reschedule] Google Calendar update failed (non-blocking):", calErr.message);
     }
 
+    let patientEmailOutcome = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
+    let doctorEmailOutcome = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
     try {
-      const when = newStart.toLocaleString();
-      const doctorDisplayName = formatDoctorDisplayName(targetDoctor.user.name);
-      await sendEmail({
+      const when = formatClinicDateTime(newStart);
+      patientEmailOutcome = await sendEmailDetailed({
         to: appt.patient.email,
         subject: "Appointment Rescheduled",
-        text: `Your appointment with ${doctorDisplayName} has been rescheduled to ${when}.`,
+        text: `Your appointment with ${targetDoctorDisplayName} has been rescheduled to ${when}.`,
         type: "BOOKING_CONFIRMATION",
         appointmentId: appt.id,
       });
-      await sendEmail({
+      doctorEmailOutcome = await sendEmailDetailed({
         to: targetDoctor.user.email,
         subject: "Appointment Rescheduled",
         text: `Appointment with ${appt.patient.name} has been rescheduled to ${when}.`,
@@ -920,13 +1324,12 @@ router.post("/:id/reschedule", requireAuth, async (req, res) => {
 
     // In-app Notifications
     try {
-      const when = newStart.toLocaleString();
-      const doctorDisplayName = formatDoctorDisplayName(targetDoctor.user.name);
+      const when = formatClinicDateTime(newStart);
       await createNotificationOnce({
         recipientId: appt.patientId,
         type: NotificationType.APPOINTMENT_RESCHEDULED,
         title: "Appointment Rescheduled",
-        message: `Your consultation with ${doctorDisplayName} has been rescheduled to ${when}.`,
+        message: `Your consultation with ${targetDoctorDisplayName} has been rescheduled to ${when}.`,
         relatedEntityId: appt.id,
         relatedEntityType: "APPOINTMENT",
         actionUrl: "/patient/appointments",
@@ -937,7 +1340,7 @@ router.post("/:id/reschedule", requireAuth, async (req, res) => {
     }
 
     try {
-      const when = newStart.toLocaleString();
+      const when = formatClinicDateTime(newStart);
       await createNotificationOnce({
         recipientId: targetDoctor.userId,
         type: NotificationType.APPOINTMENT_RESCHEDULED,
@@ -952,6 +1355,20 @@ router.post("/:id/reschedule", requireAuth, async (req, res) => {
       console.error("[reschedule] Reschedule doctor notification failed (non-blocking):", notifErr.message);
     }
 
+    const integrations = {
+      email: summarizeEmailIntegration({
+        patient: patientEmailOutcome,
+        doctor: doctorEmailOutcome,
+      }),
+      calendar: {
+        ...summarizeCalendarIntegration({
+          patient: patientCalOutcome,
+          doctor: doctorCalOutcome,
+        }),
+        ...(previousDoctorCalDelete ? { previousDoctorRemoved: previousDoctorCalDelete } : {}),
+      },
+    };
+
     await recordAuditEvent({
       req,
       action: AuditAction.APPOINTMENT_RESCHEDULED,
@@ -961,19 +1378,20 @@ router.post("/:id/reschedule", requireAuth, async (req, res) => {
       targetUserId: req.user.role === "PATIENT" ? targetDoctor.userId : appt.patientId,
       metadata: {
         patientId: appt.patientId,
+        previousDoctorId: appt.doctorId,
         targetDoctorId,
         previousSlotStart: appt.slotStart.toISOString(),
         newSlotStart: newStart.toISOString(),
+        emailStatus: integrations.email.status,
+        calendarStatus: integrations.calendar.status,
       },
     });
 
-    return res.json(updated);
-  } catch (err) {
-    if (err.message === "SLOT_CONFLICT" || (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002")) {
-      return res.status(409).json({ error: "The selected slot is already taken. Please choose another slot." });
-    }
-    console.error("[reschedule error]", err);
-    return res.status(500).json({ error: "Failed to reschedule appointment" });
+    return res.json({
+      ...updated,
+      temporalClassification: classifyAppointmentTemporal(updated),
+      integrations,
+    });
   }
 });
 
