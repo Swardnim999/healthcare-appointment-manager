@@ -4,9 +4,12 @@ let cachedClient = null;
 let lastApiKey = null;
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
-const DEFAULT_GEMINI_TIMEOUT_MS = 8000;
+const DEFAULT_GEMINI_TIMEOUT_MS = 20000;
+const DEFAULT_GEMINI_TOTAL_TIMEOUT_MS = 45000;
+const MIN_GOOGLE_SERVER_TIMEOUT_MS = 10000;
 const DEFAULT_GEMINI_MAX_RETRIES = 2;
 const MAX_RETRY_DELAY_MS = 2000;
+const VALID_THINKING_LEVELS = new Set(["MINIMAL", "LOW", "MEDIUM", "HIGH"]);
 
 function getClient() {
   if (mockGeminiClient) return mockGeminiClient;
@@ -39,9 +42,38 @@ function getTimeoutMs() {
   return Number.isFinite(parsed) && parsed >= 500 ? parsed : DEFAULT_GEMINI_TIMEOUT_MS;
 }
 
+function getTotalTimeoutMs() {
+  const parsed = Number(process.env.GEMINI_TOTAL_TIMEOUT_MS);
+  return Number.isFinite(parsed) && parsed >= 500 ? parsed : DEFAULT_GEMINI_TOTAL_TIMEOUT_MS;
+}
+
 function getMaxRetries() {
   const parsed = Number(process.env.GEMINI_MAX_RETRIES);
   return Number.isInteger(parsed) && parsed >= 0 && parsed <= 3 ? parsed : DEFAULT_GEMINI_MAX_RETRIES;
+}
+
+/**
+ * Resolves the thinking level for the configured model without assuming every
+ * Gemini 3 model supports identical thinking parameters.
+ */
+export function getGeminiThinkingLevel(model = getGeminiModel()) {
+  const configured = process.env.GEMINI_THINKING_LEVEL?.trim().toUpperCase();
+  if (configured) {
+    if (configured === "NONE" || configured === "OFF" || configured === "DEFAULT") {
+      return null;
+    }
+    if (VALID_THINKING_LEVELS.has(configured)) {
+      return configured;
+    }
+    return null;
+  }
+
+  const normalizedModel = String(model || "").trim().toLowerCase();
+  if (normalizedModel === "gemini-3.8-flash" || normalizedModel.startsWith("gemini-3.8-flash-")) {
+    return "LOW";
+  }
+
+  return null;
 }
 
 /**
@@ -126,16 +158,68 @@ export function classifyGeminiError(err, context = {}) {
   return { category: "SERVICE_ERROR", status, retryable: false };
 }
 
-function getRetryDelayMs(err, attempt) {
+function parseRetrySeconds(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value;
+  }
+  const str = String(value).trim();
+  if (!str) return null;
+  const numeric = Number(str);
+  if (Number.isFinite(numeric) && numeric > 0) {
+    return numeric;
+  }
+  const secMatch = str.match(/^(\d+(?:\.\d+)?)s$/i);
+  if (secMatch) {
+    return Number(secMatch[1]);
+  }
+  const dateMs = Date.parse(str);
+  if (Number.isFinite(dateMs)) {
+    const deltaSec = (dateMs - Date.now()) / 1000;
+    return deltaSec > 0 ? deltaSec : null;
+  }
+  return null;
+}
+
+function extractRateLimitDelayMs(err) {
   const retryAfterRaw =
     err?.headers?.get?.("retry-after") ??
     err?.headers?.["retry-after"] ??
     err?.response?.headers?.["retry-after"];
-  const retryAfterSec = Number(retryAfterRaw);
-  if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
-    return Math.min(MAX_RETRY_DELAY_MS, Math.round(retryAfterSec * 1000));
+  const headerSec = parseRetrySeconds(retryAfterRaw);
+  if (headerSec !== null) {
+    return Math.round(headerSec * 1000);
   }
-  return Math.min(MAX_RETRY_DELAY_MS, 250 * Math.pow(2, attempt));
+
+  if (Array.isArray(err?.errorDetails)) {
+    for (const detail of err.errorDetails) {
+      const detailSec = parseRetrySeconds(detail?.retryDelay);
+      if (detailSec !== null) {
+        return Math.round(detailSec * 1000);
+      }
+    }
+  }
+
+  const msgMatch = String(err?.message || "").match(/retry in\s+(\d+(?:\.\d+)?)\s*s/i);
+  if (msgMatch) {
+    const sec = Number(msgMatch[1]);
+    if (Number.isFinite(sec) && sec > 0) {
+      return Math.round(sec * 1000);
+    }
+  }
+
+  return null;
+}
+
+function getRetryDelayInfo(err, attempt) {
+  const guidedDelayMs = extractRateLimitDelayMs(err);
+  if (guidedDelayMs !== null) {
+    return { hasGuidance: true, delayMs: guidedDelayMs };
+  }
+  return {
+    hasGuidance: false,
+    delayMs: Math.min(MAX_RETRY_DELAY_MS, 250 * Math.pow(2, attempt)),
+  };
 }
 
 function sleep(ms) {
@@ -182,20 +266,45 @@ export async function callGeminiJSON(systemPrompt, userPrompt, fallback, schema,
   }
 
   const timeoutMs = getTimeoutMs();
+  const totalTimeoutMs = getTotalTimeoutMs();
+  const deadlineMs = Date.now() + totalTimeoutMs;
   const maxRetries = getMaxRetries();
+  const thinkingLevel = getGeminiThinkingLevel(model);
   let attempt = 0;
 
   while (true) {
+    const remainingBudgetMs = deadlineMs - Date.now();
+    if (remainingBudgetMs <= 0) {
+      console.error(
+        `[llm] ${summaryType} failed [category=TIMEOUT, model=${model}, status=408, attempts=${attempt}]`
+      );
+      return { ...fallback, _aiFailed: true, _aiFailureReason: "TIMEOUT" };
+    }
+
+    const attemptTimeoutMs = Math.min(timeoutMs, remainingBudgetMs);
+
     try {
       const response = await invokeWithTimeout(async (abortSignal) => {
         if (typeof activeClient.models?.generateContent === "function") {
+          const httpOptions = {
+            // Disable SDK-internal retries so llm.js controls retry count and overall deadline.
+            retryOptions: { attempts: 1 },
+          };
+          // Google Gemini rejects X-Server-Timeout < 10s with HTTP 400; enforce shorter client deadlines via abortSignal only.
+          if (attemptTimeoutMs >= MIN_GOOGLE_SERVER_TIMEOUT_MS) {
+            httpOptions.timeout = attemptTimeoutMs;
+          }
+
           const config = {
             systemInstruction: systemPrompt,
             responseMimeType: "application/json",
             maxOutputTokens: 4096,
-            httpOptions: { timeout: timeoutMs },
+            httpOptions,
             abortSignal,
           };
+          if (thinkingLevel) {
+            config.thinkingConfig = { thinkingLevel };
+          }
           if (schema) {
             config.responseSchema = schema;
           }
@@ -215,7 +324,7 @@ export async function callGeminiJSON(systemPrompt, userPrompt, fallback, schema,
           });
         }
         throw new Error("Invalid Gemini client or mock interface");
-      }, timeoutMs);
+      }, attemptTimeoutMs);
 
       const finishReason = response?.candidates?.[0]?.finishReason;
       const text = typeof response?.text === "function" ? response.text() : (response?.text || "");
@@ -242,13 +351,16 @@ export async function callGeminiJSON(systemPrompt, userPrompt, fallback, schema,
       const classification = classifyGeminiError(err, { invalidResponse: isParseError });
 
       if (classification.retryable && attempt < maxRetries) {
-        const delayMs = getRetryDelayMs(err, attempt);
-        attempt++;
-        console.warn(
-          `[llm] ${summaryType} retrying [category=${classification.category}, model=${model}, status=${classification.status ?? "none"}, retry=${attempt}/${maxRetries}]`
-        );
-        await sleep(delayMs);
-        continue;
+        const { delayMs } = getRetryDelayInfo(err, attempt);
+        const budgetLeftMs = deadlineMs - Date.now();
+        if (budgetLeftMs - delayMs >= 250) {
+          attempt++;
+          console.warn(
+            `[llm] ${summaryType} retrying [category=${classification.category}, model=${model}, status=${classification.status ?? "none"}, retry=${attempt}/${maxRetries}]`
+          );
+          await sleep(delayMs);
+          continue;
+        }
       }
 
       console.error(

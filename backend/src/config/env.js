@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { getClinicTimezone, isValidTimeZone } from "../utils/timezone.js";
 import { getGeminiModel } from "../services/llm.js";
+import { getEmailTransportProvider, isEmailTransportConfigured } from "../services/email.js";
 
 /**
  * Validates production environment variables at startup.
@@ -56,7 +57,8 @@ export function validateEnv() {
     jwtConfigured: Boolean(process.env.JWT_SECRET),
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
     geminiModel: getGeminiModel(),
-    emailConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER),
+    emailConfigured: isEmailTransportConfigured(),
+    emailProvider: getEmailTransportProvider(),
     googleOAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     clinicTimezone: getClinicTimezone(),
   };
@@ -70,7 +72,8 @@ export function getSanitizedConfig() {
     jwtConfigured: Boolean(process.env.JWT_SECRET),
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
     geminiModel: getGeminiModel(),
-    emailConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER),
+    emailConfigured: isEmailTransportConfigured(),
+    emailProvider: getEmailTransportProvider(),
     googleOAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     clinicTimezone: getClinicTimezone(),
   };

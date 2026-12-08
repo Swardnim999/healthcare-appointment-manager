@@ -1,6 +1,12 @@
 import cron from "node-cron";
 import prisma from "../utils/db.js";
-import { sendEmail, retryFailedEmails, getTransporter } from "../services/email.js";
+import {
+  sendEmail,
+  retryFailedEmails,
+  getTransporter,
+  getEmailTransportProvider,
+  isSyntheticEmailAddress,
+} from "../services/email.js";
 import { formatDoctorDisplayName } from "../utils/formatters.js";
 import { createNotificationOnce, NotificationType } from "../services/notifications.js";
 import { formatClinicDateTime } from "../utils/timezone.js";
@@ -10,6 +16,7 @@ import {
 } from "../utils/medications.js";
 
 let scheduledTask = null;
+let isRunningBackgroundJobs = false;
 
 /**
  * Every 5 minutes: send any due, unsent medication reminders, 24-hour appointment
@@ -18,9 +25,18 @@ let scheduledTask = null;
 export function startBackgroundJobs() {
   if (scheduledTask) return;
   scheduledTask = cron.schedule("*/5 * * * *", async () => {
-    await sendDueMedicationReminders();
-    await sendDueAppointmentReminders();
-    await retryFailedEmails();
+    if (isRunningBackgroundJobs) {
+      console.warn("[jobs] skipping overlapping background job run");
+      return;
+    }
+    isRunningBackgroundJobs = true;
+    try {
+      await sendDueMedicationReminders();
+      await sendDueAppointmentReminders();
+      await retryFailedEmails();
+    } finally {
+      isRunningBackgroundJobs = false;
+    }
   });
   console.log("[jobs] background jobs scheduled (every 5 min)");
 }
@@ -129,6 +145,7 @@ export async function sendDueAppointmentReminders() {
     },
   });
 
+  const provider = getEmailTransportProvider();
   const t = getTransporter();
 
   for (const appt of upcoming) {
@@ -163,6 +180,14 @@ export async function sendDueAppointmentReminders() {
     }
 
     if (!claimedLog) continue;
+
+    if ((provider === "BREVO" || provider === "SMTP") && isSyntheticEmailAddress(appt.patient.email)) {
+      await prisma.emailLog.update({
+        where: { id: claimedLog.id },
+        data: { status: "EXPIRED", lastError: "Skipped external dispatch to synthetic test recipient address" },
+      });
+      continue;
+    }
 
     try {
       await t.sendMail({
