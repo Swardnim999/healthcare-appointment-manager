@@ -138,58 +138,64 @@ export async function applyDoctorLeave({ doctorId, date, reason, leaveRequestId 
   let calendarNotConnectedCount = 0;
   let calendarFailedCount = 0;
 
-  for (const appt of affected) {
-    try {
-      const pCal = await deleteCalendarEventDetailed(appt.patientId, appt.patientCalendarEventId);
-      if (pCal.status === "SYNCHRONIZED") calendarSyncedCount += 1;
-      else if (pCal.status === "FAILED") calendarFailedCount += 1;
-      else calendarNotConnectedCount += 1;
-    } catch (err) {
-      calendarFailedCount += 1;
-      console.error("[leave] Failed to delete patient calendar event:", err.message);
-    }
+  const BATCH_SIZE = 5;
+  for (let i = 0; i < affected.length; i += BATCH_SIZE) {
+    const batch = affected.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (appt) => {
+        try {
+          const pCal = await deleteCalendarEventDetailed(appt.patientId, appt.patientCalendarEventId);
+          if (pCal.status === "SYNCHRONIZED") calendarSyncedCount += 1;
+          else if (pCal.status === "FAILED") calendarFailedCount += 1;
+          else calendarNotConnectedCount += 1;
+        } catch (err) {
+          calendarFailedCount += 1;
+          console.error("[leave] Failed to delete patient calendar event:", err.message);
+        }
 
-    try {
-      const dCal = await deleteCalendarEventDetailed(doctor.userId, appt.doctorCalendarEventId);
-      if (dCal.status === "SYNCHRONIZED") calendarSyncedCount += 1;
-      else if (dCal.status === "FAILED") calendarFailedCount += 1;
-      else calendarNotConnectedCount += 1;
-    } catch (err) {
-      calendarFailedCount += 1;
-      console.error("[leave] Failed to delete doctor calendar event:", err.message);
-    }
+        try {
+          const dCal = await deleteCalendarEventDetailed(doctor.userId, appt.doctorCalendarEventId);
+          if (dCal.status === "SYNCHRONIZED") calendarSyncedCount += 1;
+          else if (dCal.status === "FAILED") calendarFailedCount += 1;
+          else calendarNotConnectedCount += 1;
+        } catch (err) {
+          calendarFailedCount += 1;
+          console.error("[leave] Failed to delete doctor calendar event:", err.message);
+        }
 
-    const formattedSlot = formatClinicDateTime(appt.slotStart);
-    try {
-      const emailOutcome = await sendEmailDetailed({
-        to: appt.patient.email,
-        subject: "Your Appointment Has Been Cancelled (Doctor Unavailable)",
-        text: `We're sorry — ${doctorDisplayName} is unavailable on ${date}${reason ? ` (${reason})` : ""}. Your appointment scheduled for ${formattedSlot} has been cancelled. Please rebook another slot at your convenience.`,
-        type: "LEAVE_CANCELLATION",
-        appointmentId: appt.id,
-      });
-      if (emailOutcome.status === "ACCEPTED") emailAcceptedCount += 1;
-      else if (emailOutcome.status === "QUEUED_FOR_RETRY") emailRetryQueuedCount += 1;
-      else emailFailedCount += 1;
-    } catch (err) {
-      emailFailedCount += 1;
-      console.error("[leave] Failed to send leave cancellation email:", err.message);
-    }
+        const formattedSlot = formatClinicDateTime(appt.slotStart);
+        try {
+          const emailOutcome = await sendEmailDetailed({
+            to: appt.patient.email,
+            subject: "Your Appointment Has Been Cancelled (Doctor Unavailable)",
+            text: `We're sorry — ${doctorDisplayName} is unavailable on ${date}${reason ? ` (${reason})` : ""}. Your appointment scheduled for ${formattedSlot} has been cancelled. Please rebook another slot at your convenience.`,
+            type: "LEAVE_CANCELLATION",
+            appointmentId: appt.id,
+          });
+          if (emailOutcome.status === "ACCEPTED") emailAcceptedCount += 1;
+          else if (emailOutcome.status === "QUEUED_FOR_RETRY") emailRetryQueuedCount += 1;
+          else emailFailedCount += 1;
+        } catch (err) {
+          emailFailedCount += 1;
+          console.error("[leave] Failed to send leave cancellation email:", err.message);
+        }
 
-    try {
-      await createNotificationOnce({
-        recipientId: appt.patientId,
-        type: NotificationType.APPOINTMENT_CANCELLED_BY_LEAVE,
-        title: "Appointment Cancelled (Doctor on Leave)",
-        message: `${doctorDisplayName} is on leave on ${date}. Your appointment on ${formattedSlot} was cancelled. Please rebook another slot at your convenience.`,
-        relatedEntityId: appt.id,
-        relatedEntityType: "APPOINTMENT",
-        actionUrl: "/patient/book",
-        idempotencyKey: `leave_cancel_appt:${appt.id}:${appt.patientId}`,
-      });
-    } catch (err) {
-      console.error("[leave] Failed to create in-app notification:", err.message);
-    }
+        try {
+          await createNotificationOnce({
+            recipientId: appt.patientId,
+            type: NotificationType.APPOINTMENT_CANCELLED_BY_LEAVE,
+            title: "Appointment Cancelled (Doctor on Leave)",
+            message: `${doctorDisplayName} is on leave on ${date}. Your appointment on ${formattedSlot} was cancelled. Please rebook another slot at your convenience.`,
+            relatedEntityId: appt.id,
+            relatedEntityType: "APPOINTMENT",
+            actionUrl: "/patient/book",
+            idempotencyKey: `leave_cancel_appt:${appt.id}:${appt.patientId}`,
+          });
+        } catch (err) {
+          console.error("[leave] Failed to create in-app notification:", err.message);
+        }
+      })
+    );
   }
 
   return {

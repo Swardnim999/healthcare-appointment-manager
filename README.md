@@ -40,7 +40,7 @@ Originally developed as a summer internship project, the repository has been sta
 | **Authentication** | `jsonwebtoken` (JWT), `bcryptjs`, Google OAuth 2.0 | Custom JWT + Google Sign-In; no refresh-token rotation |
 | **AI / LLM** | Google Gemini (`@google/genai`, default `gemini-3.8-flash`) | Configurable via `GEMINI_MODEL`, bounded timeout/retry, deterministic fallback |
 | **Calendar Sync** | Google Calendar API v3 (`googleapis`) | Per-user OAuth tokens (`access_token`, `refresh_token`) |
-| **Email & Jobs** | Nodemailer (SMTP) + `node-cron` | Pre-logged `EmailLog` dispatch, 5-minute reminder & retry cron worker |
+| **Email & Jobs** | Brevo HTTPS API v3 / Nodemailer (SMTP) + `node-cron` | Port-443 HTTPS transport for Render free tier (`BREVO_API_KEY`) or SMTP fallback, bounded timeouts, `EmailLog` tracking, 5-min cron |
 | **Deployment** | Render | Frontend Render Static Site + Backend Render Web Service |
 
 ---
@@ -54,7 +54,7 @@ flowchart TB
     Cron["node-cron Worker\n(Medication Reminders + Email Retries)"] --> Prisma
     Prisma --> Postgres["Supabase Managed PostgreSQL\n(Row Locks & Unique Constraints)"]
     API -->|"Pre/Post-Visit JSON (Bounded Timeout/Retry)"| Gemini["Google Gemini API\n(@google/genai)"]
-    API -->|"SMTP Handoff (Async Retry on Failure)"| SMTP["SMTP Provider\n(Nodemailer)"]
+    API -->|"HTTPS / SMTP (Bounded Timeout)"| Email["Brevo API v3 (HTTPS 443)\nor SMTP Fallback"]
     API -->|"OAuth2 / Events Insert-Patch-Delete"| GCal["Google Calendar API v3"]
 ```
 
@@ -67,7 +67,8 @@ flowchart TB
 - **Atomic Conditional State Transitions:** Route handlers and workers use conditional `updateMany` claims (e.g., `status: "HELD"`, `status: "BOOKED"`, `status: "FAILED"` -> `"RETRYING"`, `sent: false` -> `true`) to guarantee single-winner concurrency.
 - **Clinic-Timezone Storage & Interpretation:** Database timestamps store UTC instants while slot validity, working hours, medication calendar-day expiry, and dose scheduling interpret `CLINIC_TIMEZONE` (`Asia/Kolkata` default) consistently regardless of OS/server `TZ`.
 - **Authoritative Backend RBAC & Ownership Checks:** Role guards (`requireRole`) and ownership/relationship checks (including strict doctor-patient relationship verification for medical history access) run server-side on every protected endpoint.
-- **Gemini Structured JSON, Bounded Retries & Honest Fallbacks:** Uses configured `GEMINI_MODEL` (`gemini-3.8-flash` default), `AbortSignal`/HTTP timeouts, and limited retries for transient errors (`429`/`5xx`/timeouts) without retrying `401`/`404`/`400`. When AI fails or returns unsupported urgency, `urgency` stays `null` (`Not Assessed`) and `_aiFailed: true` is persisted without inventing `"MEDIUM"` severity.
+- **Gemini Structured JSON, Bounded Retries & Honest Fallbacks:** Uses configured `GEMINI_MODEL` (`gemini-3.8-flash` default), defaults to `LOW` thinking for `gemini-3.8-flash` (without assuming identical `thinkingConfig` across all Gemini 3 models), omits SDK `X-Server-Timeout` below Google's 10s minimum while keeping shorter client `AbortSignal` timeouts for tests, disables compounded SDK-internal retries, enforces an overall 45s retry/rate-limit budget, and falls back deterministically with `urgency: null` (`_aiFailed: true`) on failures.
+- **Render-Compatible HTTPS Email Transport & Bounded Timeouts:** Uses Brevo's HTTPS transactional API (`POST https://api.brevo.com/v3/smtp/email` over port 443) when `BREVO_API_KEY` is configured (Render free services block SMTP ports 25/465/587), without silently falling back to blocked SMTP when Brevo fails. SMTP remains supported where permitted with bounded Nodemailer socket timeouts, all transports share an overall `EMAIL_TIMEOUT_MS` (default `8000`ms) deadline, patient/doctor emails dispatch concurrently via `Promise.all`, and stale verification emails, expired reminders, and synthetic `.test` addresses are excluded from live provider dispatch.
 - **Medication Lifecycle & Stale Reminder Suppression:** Prescriptions resolve start time cleanly (`prescribedAt` -> earliest reminder -> completed `updatedAt` -> `slotStart` -> `createdAt`), classify `ACTIVE` vs `EXPIRED` (`"Past Regimen"` / `"Prescription Period Ended"`) vs `UNKNOWN` by clinic calendar day, omit already-elapsed day-1 doses, and suppress/expire stale medication and appointment reminder retries past configured windows.
 - **Graceful & Truthful External Integrations:** Booking, rescheduling, cancellation, consultation completion, and leave approval never roll back or return `500` when Gemini, SMTP, or Google Calendar fail; API responses include an `integrations` status object reflecting actual outcomes.
 - **Application-Level Audit Trail:** Security/clinical/admin events are recorded append-only in PostgreSQL with automated secret/credential redaction and summarized clinical text (no `PUT`, `PATCH`, or `DELETE` audit routes exposed).
@@ -175,10 +176,15 @@ All `.env*` secret files are excluded by `.gitignore`. Examples with placeholder
 | `CLINIC_TIMEZONE` | Optional | `Asia/Kolkata` | Clinic-local IANA timezone for schedules and reminder calculations |
 | `GEMINI_API_KEY` | Optional | Empty | Enables live Gemini calls; deterministic fallback runs if missing |
 | `GEMINI_MODEL` | Optional | `gemini-3.8-flash` | Gemini model ID used by `@google/genai` |
-| `GEMINI_TIMEOUT_MS` | Optional | `8000` | Per-attempt AI request timeout in milliseconds |
-| `GEMINI_MAX_RETRIES` | Optional | `2` | Bounded retries for transient AI failures (`429`/`5xx`/timeout) |
+| `GEMINI_TIMEOUT_MS` | Optional | `20000` | Per-attempt AI request timeout in ms (SDK server timeout only emitted `>=10000`ms) |
+| `GEMINI_TOTAL_TIMEOUT_MS` | Optional | `45000` | Overall Gemini deadline in ms across retries and rate-limit backoffs |
+| `GEMINI_MAX_RETRIES` | Optional | `2` | Bounded retries for transient AI failures (`429`/`5xx`/timeout) within overall deadline |
+| `GEMINI_THINKING_LEVEL` | Optional | `LOW` | Thinking level (`LOW` auto-applied for `gemini-3.8-flash`; set `NONE` to omit) |
 | `MEDICATION_REMINDER_MAX_STALENESS_MINUTES` | Optional | `60` | Suppresses delayed medication reminders older than this window |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM` | Optional | Blank / `587` | SMTP credentials; blank SMTP falls back to dev no-op transport |
+| `BREVO_API_KEY` | Optional | Empty | Enables Brevo HTTPS API v3 (`443`) exclusively (never silently falls back to SMTP) |
+| `EMAIL_TIMEOUT_MS` | Optional | `8000` | Overall email request deadline in ms across Brevo `fetch` or SMTP handshake/send |
+| `EMAIL_FROM` | Prod Email | `"Vitalis Health <no-reply@clinic.test>"` | Sender identity; must be a verified Brevo sender or domain when `BREVO_API_KEY` is set |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | Optional | Blank / `587` | Fallback SMTP config when `BREVO_API_KEY` is unset; blank leaves dev no-op transport |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | Optional | `http://localhost:5000/api/calendar/oauth/callback` | Google OAuth 2.0 credentials for Sign-In and Calendar sync |
 
 ### Frontend (`frontend/.env`)
@@ -269,6 +275,9 @@ Protected routes require `Authorization: Bearer <token>`.
 
 ## Known Limitations
 - **Application-Level Audit Trail Only:** No `PUT`/`PATCH`/`DELETE` routes exist on `/api/admin/audit-logs`, but database-level cryptographic hash chains or triggers are not implemented.
-- **Best-Effort Email & Calendar Side Effects:** Email `ACCEPTED` confirms handoff to the configured SMTP server (not inbox delivery), failed Calendar syncs do not have an automated background replay queue, and crashed mid-flight `EmailLog` `RETRYING` rows are not auto-reclaimed without a future claim-timestamp migration (`EmailLog` currently stores `createdAt` only).
+- **Email Transport Selection, Sender Verification & Delivery Limitations:**
+  - **Transport Selection:** `BREVO_API_KEY` selects Brevo HTTPS (`https://api.brevo.com/v3/smtp/email`) exclusively; SMTP is used only when `BREVO_API_KEY` is unset and `SMTP_HOST` + `SMTP_USER` are set; otherwise dev no-op (`UNCONFIGURED`) applies.
+  - **Sender Verification:** Brevo requires `EMAIL_FROM` to use a verified Single Sender email address or DNS-authenticated domain; unverified senders or invalid recipients cause permanent HTTP 4xx rejections (`FAILED`, not auto-retried).
+  - **Bounded Retries & Delivery Semantics:** Email `ACCEPTED` confirms provider acceptance (`201`/SMTP OK), not guaranteed inbox delivery or spam placement. Permanent rejections (`4xx`) and ambiguous request timeouts (where bytes may already have been submitted before abort) are marked `FAILED` without blind automatic retry; transient `5xx`/`429`/network failures queue for up to 5 attempts via the 5-minute cron, skipping stale verification emails (`>24h`/already verified), expired reminders, and synthetic `.test` recipients. Failed Calendar syncs still lack an automated replay queue, and crashed mid-flight `EmailLog` `RETRYING` rows are not auto-reclaimed without a future claim-timestamp migration.
 - **Concurrency Mechanism:** Overlap protection relies on PostgreSQL `DoctorProfile` row locks plus `@@unique([doctorId, slotStart])` inside application transactions rather than a schema-level `tstzrange` exclusion constraint.
 - **Session Model:** Uses stateless JWTs (expiry validated server-side with client expiry UX redirect) rather than server-stored refresh tokens or immediate revocation lists.

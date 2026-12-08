@@ -29,6 +29,15 @@ import { classifyMedicationRegimen, resolvePrescriptionStartAt } from "../utils/
 import { classifyAppointmentTemporal } from "../utils/appointmentClassification.js";
 import { summarizeEmailIntegration, summarizeCalendarIntegration } from "../utils/integrations.js";
 
+async function sendEmailSafely(emailOpts, contextLabel) {
+  try {
+    return await sendEmailDetailed(emailOpts);
+  } catch (emailErr) {
+    console.error(`[appointments] ${contextLabel} failed (non-blocking):`, emailErr.message);
+    return { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
+  }
+}
+
 function serializeAppointment(appt) {
   const preVisitSummary = safeParse(appt.preVisitSummary);
   const prescription = safeParse(appt.prescription) || [];
@@ -434,30 +443,28 @@ router.post("/:id/confirm", requireAuth, requireRole("PATIENT"), async (req, res
     ? `AI-Assessed Urgency: ${assessedUrgency}`
     : "AI assessment unavailable — clinician review required";
 
-  let patientEmailOutcome = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
-  let doctorEmailOutcome = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
-  try {
-    patientEmailOutcome = await sendEmailDetailed({
-      to: appt.patient.email,
-      subject: "Appointment Confirmed",
-      text: `Your appointment with ${doctorDisplayName} is confirmed for ${when}.`,
-      type: "BOOKING_CONFIRMATION",
-      appointmentId: id,
-    });
-  } catch (emailErr) {
-    console.error("[appointments] Patient confirmation email failed (non-blocking):", emailErr.message);
-  }
-  try {
-    doctorEmailOutcome = await sendEmailDetailed({
-      to: appt.doctor.user.email,
-      subject: "New Appointment Booked",
-      text: `New appointment with ${appt.patient.name} on ${when}. ${urgencyText}. Intake summary: ${aiSummary.chiefComplaint}`,
-      type: "BOOKING_CONFIRMATION",
-      appointmentId: id,
-    });
-  } catch (emailErr) {
-    console.error("[appointments] Doctor confirmation email failed (non-blocking):", emailErr.message);
-  }
+  const [patientEmailOutcome, doctorEmailOutcome] = await Promise.all([
+    sendEmailSafely(
+      {
+        to: appt.patient.email,
+        subject: "Appointment Confirmed",
+        text: `Your appointment with ${doctorDisplayName} is confirmed for ${when}.`,
+        type: "BOOKING_CONFIRMATION",
+        appointmentId: id,
+      },
+      "Patient confirmation email"
+    ),
+    sendEmailSafely(
+      {
+        to: appt.doctor.user.email,
+        subject: "New Appointment Booked",
+        text: `New appointment with ${appt.patient.name} on ${when}. ${urgencyText}. Intake summary: ${aiSummary.chiefComplaint}`,
+        type: "BOOKING_CONFIRMATION",
+        appointmentId: id,
+      },
+      "Doctor confirmation email"
+    ),
+  ]);
 
   const patientCalOutcome = await createCalendarEventDetailed(appt.patientId, {
     summary: `Appointment with ${doctorDisplayName}`,
@@ -1016,29 +1023,31 @@ router.post("/:id/cancel", requireAuth, async (req, res) => {
     console.error("[cancel] Google Calendar deletion failed (non-blocking):", calErr.message);
   }
 
-  // Email notifications
+  // Email notifications dispatched concurrently after DB cancellation commit
   const formattedWhen = formatClinicDateTime(appt.slotStart);
   const doctorDisplayName = formatDoctorDisplayName(appt.doctor.user?.name || "Doctor");
-  let patientCancelEmail = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
-  let doctorCancelEmail = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
-  try {
-    patientCancelEmail = await sendEmailDetailed({
-      to: appt.patient.email,
-      subject: "Appointment Cancelled",
-      text: `Your appointment with ${doctorDisplayName} on ${formattedWhen} has been cancelled.`,
-      type: "CANCELLATION",
-      appointmentId: appt.id,
-    });
-    doctorCancelEmail = await sendEmailDetailed({
-      to: appt.doctor.user.email,
-      subject: "Appointment Cancelled",
-      text: `Appointment with ${appt.patient.name} on ${formattedWhen} has been cancelled.`,
-      type: "CANCELLATION",
-      appointmentId: appt.id,
-    });
-  } catch (emailErr) {
-    console.error("[cancel] Cancel email notification failed (non-blocking):", emailErr.message);
-  }
+  const [patientCancelEmail, doctorCancelEmail] = await Promise.all([
+    sendEmailSafely(
+      {
+        to: appt.patient.email,
+        subject: "Appointment Cancelled",
+        text: `Your appointment with ${doctorDisplayName} on ${formattedWhen} has been cancelled.`,
+        type: "CANCELLATION",
+        appointmentId: appt.id,
+      },
+      "Patient cancel email"
+    ),
+    sendEmailSafely(
+      {
+        to: appt.doctor.user.email,
+        subject: "Appointment Cancelled",
+        text: `Appointment with ${appt.patient.name} on ${formattedWhen} has been cancelled.`,
+        type: "CANCELLATION",
+        appointmentId: appt.id,
+      },
+      "Doctor cancel email"
+    ),
+  ]);
 
   // In-app Notifications
   try {
@@ -1300,27 +1309,29 @@ router.post("/:id/reschedule", requireAuth, async (req, res) => {
       console.error("[reschedule] Google Calendar update failed (non-blocking):", calErr.message);
     }
 
-    let patientEmailOutcome = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
-    let doctorEmailOutcome = { status: "FAILED", transportAccepted: false, queuedForRetry: false, logId: null };
-    try {
-      const when = formatClinicDateTime(newStart);
-      patientEmailOutcome = await sendEmailDetailed({
-        to: appt.patient.email,
-        subject: "Appointment Rescheduled",
-        text: `Your appointment with ${targetDoctorDisplayName} has been rescheduled to ${when}.`,
-        type: "BOOKING_CONFIRMATION",
-        appointmentId: appt.id,
-      });
-      doctorEmailOutcome = await sendEmailDetailed({
-        to: targetDoctor.user.email,
-        subject: "Appointment Rescheduled",
-        text: `Appointment with ${appt.patient.name} has been rescheduled to ${when}.`,
-        type: "BOOKING_CONFIRMATION",
-        appointmentId: appt.id,
-      });
-    } catch (emailErr) {
-      console.error("[reschedule] Reschedule email notification failed (non-blocking):", emailErr.message);
-    }
+    const when = formatClinicDateTime(newStart);
+    const [patientEmailOutcome, doctorEmailOutcome] = await Promise.all([
+      sendEmailSafely(
+        {
+          to: appt.patient.email,
+          subject: "Appointment Rescheduled",
+          text: `Your appointment with ${targetDoctorDisplayName} has been rescheduled to ${when}.`,
+          type: "BOOKING_CONFIRMATION",
+          appointmentId: appt.id,
+        },
+        "Patient reschedule email"
+      ),
+      sendEmailSafely(
+        {
+          to: targetDoctor.user.email,
+          subject: "Appointment Rescheduled",
+          text: `Appointment with ${appt.patient.name} has been rescheduled to ${when}.`,
+          type: "BOOKING_CONFIRMATION",
+          appointmentId: appt.id,
+        },
+        "Doctor reschedule email"
+      ),
+    ]);
 
     // In-app Notifications
     try {
